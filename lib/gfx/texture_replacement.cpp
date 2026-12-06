@@ -661,8 +661,10 @@ std::optional<gfx::ConvertedTexture> load_encoded_replacement(Source&& src) noex
       if (!lvl.has_value()) {
         Log.warn("texture_replacement: could not load mip {}", src.mip_name());
       } else {
-        Log.warn("texture_replacement: expected {}x{} for mip {}, got {}x{}", ew, eh, src.mip_name(), lvl->width,
-                 lvl->height);
+        Log.warn("texture_replacement: mip {} is {}x{} fmt {}, expected {}x{} fmt {}; sidecar mips must match "
+                 "the base",
+                 src.mip_name(), lvl->width, lvl->height, static_cast<uint32_t>(lvl->format), ew, eh,
+                 static_cast<uint32_t>(base->format));
       }
 
       break;
