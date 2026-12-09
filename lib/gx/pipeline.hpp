@@ -40,6 +40,7 @@ struct PipelineOptions {
   bool colorUpdate = false;
   bool alphaUpdate = false;
   bool depthUpdate = false;
+  uint32_t depthQuantBits = 0;
 };
 
 gfx::CompiledPipeline create_pipeline(const PipelineConfig& config, const gfx::RenderTargetLayout& layout);

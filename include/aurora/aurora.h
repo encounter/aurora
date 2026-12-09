@@ -156,6 +156,11 @@ typedef struct {
    * If false, the EFB contents at aurora_end_frame are presented.
    */
   bool emulateXfb;
+  /*
+   * Round the fragment depth of GX draws to this many bits, like the EFB's 24-bit Z.
+   * Fixes coplanar draws relying on GX_LEQUAL ties, but disables early depth testing. 0 = disabled.
+   */
+  uint8_t efbDepthBits;
   int32_t windowPosX;
   int32_t windowPosY;
   uint32_t windowWidth;
