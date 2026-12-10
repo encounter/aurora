@@ -10,6 +10,7 @@
 #include <dolphin/gx/GXEnum.h>
 
 #include <absl/container/flat_hash_set.h>
+#include <algorithm>
 #include <mutex>
 #include <string_view>
 #include <utility>
@@ -23,6 +24,7 @@ using namespace std::string_view_literals;
 
 namespace {
 constexpr Module Log{"aurora::gfx::gx"};
+constexpr uint32_t MaxDepthQuantBits = 24;
 
 std::string_view chan_comp(GXTevColorChan chan) noexcept {
   switch (chan) {
@@ -850,10 +852,10 @@ auto lighting_func(const ShaderConfig& config, const ColorChannelConfig& cc, u8 
 absl::flat_hash_set<gfx::ShaderRef> s_seenShaders;
 } // namespace
 
-std::string build_shader_source(const ShaderConfig& config, DstAlphaMode dstAlphaMode,
-                                uint32_t normalAttachment) noexcept {
+std::string build_shader_source(const ShaderConfig& config, DstAlphaMode dstAlphaMode, uint32_t normalAttachment,
+                                uint32_t depthQuantBits) noexcept {
   ZoneScoped;
-  const auto hash = xxh3_hash(dstAlphaMode, xxh3_hash(normalAttachment, xxh3_hash(config)));
+  const auto hash = xxh3_hash(depthQuantBits, xxh3_hash(dstAlphaMode, xxh3_hash(normalAttachment, xxh3_hash(config))));
   const auto info = build_shader_info(config);
   if (EnableDebugPrints && !s_seenShaders.contains(hash)) {
     s_seenShaders.insert(hash);
@@ -1637,6 +1639,26 @@ std::string build_shader_source(const ShaderConfig& config, DstAlphaMode dstAlph
     fragmentReturn = "\n    return FragmentOutput(vec4f(prev.rgb, 1.0), prev);";
   }
 
+  if (depthQuantBits != 0) {
+    const auto depthExpr =
+        fmt::format("round(in.pos.z * {0:.1f}) / {0:.1f}", static_cast<double>((1u << depthQuantBits) - 1u));
+    if (fragmentOutputType != "FragmentOutput"sv) {
+      fragmentOutput =
+          "\nstruct FragmentOutput {\n"
+          "    @location(0) color: vec4f,\n"
+          "    @builtin(frag_depth) depth: f32,\n"
+          "};\n";
+      fragmentOutputType = "FragmentOutput"sv;
+      fragmentReturn = fmt::format("\n    return FragmentOutput(prev, {});", depthExpr);
+    } else if (dstAlphaMode == DstAlphaMode::DualSource) {
+      fragmentOutput.insert(fragmentOutput.rfind("};"), "    @builtin(frag_depth) depth: f32,\n");
+      fragmentReturn = fmt::format("\n    return FragmentOutput(vec4f(prev.rgb, 1.0), prev, {});", depthExpr);
+    } else {
+      fragmentOutput.insert(fragmentOutput.rfind("};"), "    @builtin(frag_depth) depth: f32,\n");
+      fragmentReturn.insert(fragmentReturn.rfind("\n    return out;"), fmt::format("\n    out.depth = {};", depthExpr));
+    }
+  }
+
   auto shaderSource =
       fmt::format(R"""(
 fn bswap32(v: u32, le: bool) -> u32 {{
@@ -2018,8 +2040,10 @@ fn fs_main(in: VertexOutput) -> {10} {{{6}{5}{11}
   return shaderSource;
 }
 
+uint32_t depth_quant_bits() noexcept { return std::min<uint32_t>(g_config.efbDepthBits, MaxDepthQuantBits); }
+
 wgpu::ShaderModule build_shader(const ShaderConfig& config, const gfx::RenderTargetLayout& layout,
-                                DstAlphaMode dstAlphaMode) noexcept {
+                                DstAlphaMode dstAlphaMode, uint32_t depthQuantBits) noexcept {
   ZoneScoped;
   uint32_t normalAttachment = UINT32_MAX;
   for (uint32_t i = 0; i < layout.colorAttachmentCount; ++i) {
@@ -2027,8 +2051,8 @@ wgpu::ShaderModule build_shader(const ShaderConfig& config, const gfx::RenderTar
       normalAttachment = i;
     }
   }
-  const auto shaderSource = build_shader_source(config, dstAlphaMode, normalAttachment);
-  const auto hash = xxh3_hash(dstAlphaMode, xxh3_hash(normalAttachment, xxh3_hash(config)));
+  const auto shaderSource = build_shader_source(config, dstAlphaMode, normalAttachment, depthQuantBits);
+  const auto hash = xxh3_hash(depthQuantBits, xxh3_hash(dstAlphaMode, xxh3_hash(normalAttachment, xxh3_hash(config))));
   wgpu::ShaderSourceWGSL wgslDescriptor{};
   wgslDescriptor.code = shaderSource.c_str();
   const auto label = fmt::format("GX Shader {:x}", hash);

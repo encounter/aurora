@@ -16,15 +16,22 @@ gfx::CompiledPipeline create_pipeline(const PipelineConfig& config, const gfx::R
   ZoneScoped;
   const auto hash = xxh3_hash(layout.key, xxh3_hash(config, static_cast<HashType>(gfx::ShaderType::GX)));
   const auto create = [&](const PipelineOptions& options, const char* passName) {
-    const auto shader = build_shader(config.shaderConfig, layout, options.dstAlphaMode);
+    const auto shader = build_shader(config.shaderConfig, layout, options.dstAlphaMode, options.depthQuantBits);
     const auto label = fmt::format("GX Pipeline {:x} {}", hash, passName);
     return build_pipeline(config, layout, options, {}, shader, label.c_str());
   };
 
+  const bool hasDepth = layout.depthStencilFormat != wgpu::TextureFormat::Undefined &&
+                        layout.depthStencilFormat != wgpu::TextureFormat::Stencil8;
   PipelineOptions options{
       .colorUpdate = config.colorUpdate,
       .alphaUpdate = config.alphaUpdate,
       .depthUpdate = config.depthUpdate,
+      // Writing frag_depth would drop the polygon offset
+      .depthQuantBits =
+          hasDepth && config.depthCompare && config.polygonOffsetBits == 0 && config.polygonOffsetScaleBits == 0
+              ? depth_quant_bits()
+              : 0u,
   };
   gfx::CompiledPipeline pipeline;
   if (config.alphaUpdate && config.dstAlpha != UINT32_MAX && config.dstAlpha != 0) {
