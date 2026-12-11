@@ -1,5 +1,6 @@
 #include "dolphin/gx/GXAurora.h"
 
+#include <algorithm>
 #include <limits>
 
 #include "__gx.h"
@@ -9,6 +10,8 @@
 #include "../../gfx/readback/readback.hpp"
 #include "../../gx/fifo.hpp"
 #include "../../gx/readback.hpp"
+#include "../../gx/uber.hpp"
+#include "../../webgpu/gpu.hpp"
 
 static void GXWriteString(const char* label) {
   auto length = strlen(label);
@@ -35,6 +38,95 @@ void GXInsertDebugMarker(const char* label) {
 }
 
 void AuroraSetViewportPolicy(AuroraViewportPolicy policy) { aurora::gx::set_viewport_policy(policy); }
+
+// These change state the FIFO processor reads: commands already sent are processed first
+// (with a worker thread, it may still be busy with them).
+void AuroraSetDisplayAspect(float aspect) {
+  aurora::gx::fifo::drain();
+  aurora::window::set_frame_buffer_display_aspect(aspect);
+}
+
+void AuroraSetLetterboxFill(bool fill) {
+  aurora::gx::fifo::drain();
+  g_gxState.letterboxFill = fill;
+}
+
+void AuroraSetColorCorrection(float strength) {
+  aurora::gx::fifo::drain();
+  g_gxState.colorCorrection = std::isfinite(strength) ? std::clamp(strength, 0.f, 2.f) : 0.f;
+}
+
+void AuroraSetHdr(bool enabled, float paperWhiteNits, float peakNits) {
+  auto& h = aurora::webgpu::g_hdr;
+  const float paper = std::isfinite(paperWhiteNits) ? std::clamp(paperWhiteNits, 40.f, 1000.f) : 200.f;
+  const float peak = std::isfinite(peakNits) ? std::clamp(peakNits, paper, 10000.f) : 1000.f;
+  h.paper.store(paper, std::memory_order_release);
+  h.peak.store(peak, std::memory_order_release);
+  h.enabled.store(enabled, std::memory_order_release);
+}
+
+void AuroraSetHdrEncoding(int encoding) {
+  aurora::webgpu::g_hdr.encoding.store(encoding == 1 ? 1 : 0, std::memory_order_release);
+}
+
+int AuroraHdrActive(void) { return aurora::webgpu::g_hdr.active.load(std::memory_order_acquire) ? 1 : 0; }
+
+void AuroraSetXfbScaleX(float scale) {
+  aurora::gx::fifo::drain();
+  g_gxState.xfbScaleX = std::isfinite(scale) && scale > 0.f ? scale : 1.f;
+}
+
+void AuroraSetForcedAnisotropy(uint16_t level) {
+  aurora::gx::fifo::drain();
+  aurora::gfx::g_forcedAnisotropy.store(std::clamp<uint16_t>(level, 1, 16), std::memory_order_relaxed);
+}
+
+void AuroraSetUberShaders(int mode) {
+  aurora::gx::fifo::drain();
+  aurora::gx::g_uberMode = mode <= 0   ? aurora::gx::UberMode::Off
+                           : mode == 1 ? aurora::gx::UberMode::Hybrid
+                                       : aurora::gx::UberMode::Exclusive;
+  aurora::gx::g_gxState.dirty |= aurora::gx::DirtyPipeline; // the next draw resolves its uber pipeline
+}
+
+void AuroraSetHudAnchoring(bool anchor) {
+  aurora::gx::fifo::drain();
+  g_gxState.hudAnchoring = anchor;
+}
+
+void AuroraSetHudWindowSide(int side) {
+  aurora::gx::fifo::drain();
+  g_gxState.hudWindowSide = side < 0 ? -1 : side > 0 ? 1 : 0;
+}
+
+void AuroraSetHudWindowOpening(bool opening) {
+  aurora::gx::fifo::drain();
+  g_gxState.hudWindowOpening = opening;
+}
+
+void AuroraSetHudAimView(bool aiming) {
+  aurora::gx::fifo::drain();
+  g_gxState.hudAimView = aiming;
+}
+
+void AuroraSetLetterboxMode(int mode) {
+  aurora::gx::fifo::drain();
+  g_gxState.letterboxMode = mode;
+}
+
+void AuroraSetNoLetterbox(bool on) {
+  aurora::gx::fifo::drain();
+  g_gxState.noLetterbox = on;
+}
+
+void AuroraSetWidenedAspects(const float* aspects, u32 count) {
+  aurora::gx::fifo::drain();
+  count = std::min<u32>(count, static_cast<u32>(g_gxState.widenedAspects.size()));
+  for (u32 i = 0; i < count; ++i) {
+    g_gxState.widenedAspects[i] = aspects[i];
+  }
+  g_gxState.widenedAspectCount = count;
+}
 
 void AuroraGetRenderSize(u32* width, u32* height) {
   const auto windowSize = aurora::window::get_window_size();

@@ -786,6 +786,17 @@ void set_frame_buffer_scale(float scale) {
   notify_frame_buffer_change();
 }
 
+void set_frame_buffer_display_aspect(float aspect) {
+#ifdef AURORA_ENABLE_GX
+  if (!gfx::efb::set_display_aspect(aspect)) {
+    return;
+  }
+  notify_frame_buffer_change();
+#else
+  (void)aspect;
+#endif
+}
+
 void set_frame_buffer_aspect_fit(bool fit) {
 #ifdef AURORA_ENABLE_GX
   if (!gfx::efb::set_aspect_fit(fit)) {

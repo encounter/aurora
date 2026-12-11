@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cmath>
 #include <list>
+#include <map>
 #include <set>
 
 namespace aurora::pad {
@@ -24,11 +25,19 @@ std::list<Profile> controllers;
 std::array<PortPreference, 4> preferences{{{PortAssignment::Auto}, {}, {}, {}}};
 std::array<input::SourceId, 4> assigned{};
 std::array<std::vector<Binding>, 4> keyboardDefaults;
+std::array<bool, 4> keyboardOff{};
 std::vector<Binding> controllerDefaults;
 std::filesystem::path directory;
 std::optional<LegacyMigration> migration;
 uint64_t generation = 1;
 bool loaded = false;
+// Ports are assigned on every input event and every PAD read. Each SDL gamepad query takes SDL's
+// joystick lock, which a device scan on another thread can hold for hundreds of milliseconds, so
+// assigning makes no SDL calls once it knows a controller: identities do not change while a
+// controller is connected (source ids are never reused), and a player index is set only when it
+// changes.
+std::map<input::SourceId, ControllerIdentity> identities;
+std::map<input::SourceId, int> playerIndices;
 
 std::string normalize_serial(std::string serial) {
   std::erase_if(serial, [](char c) { return c == ':' || c == '-'; });
@@ -118,12 +127,19 @@ void assign() {
   }
 
   for (const auto source : available) {
-    auto* gamepad = SDL_GetGamepadFromID(input::gamepad_for_source(source));
     const auto it = std::ranges::find(assigned, source);
     const int player = it == assigned.end() ? -1 : static_cast<int>(it - assigned.begin());
+    if (const auto known = playerIndices.find(source); known != playerIndices.end() && known->second == player) {
+      continue;
+    }
+    auto* gamepad = SDL_GetGamepadFromID(input::gamepad_for_source(source));
+    if (gamepad == nullptr) {
+      continue;
+    }
     if (SDL_GetGamepadPlayerIndex(gamepad) != player) {
       SDL_SetGamepadPlayerIndex(gamepad, player);
     }
+    playerIndices[source] = player;
   }
 }
 
@@ -645,7 +661,16 @@ Profile decode_profile(const Json& j, ProfileTarget target) {
 } // namespace
 
 std::optional<ControllerIdentity> controller_identity(input::SourceId source) {
-  auto* gamepad = SDL_GetGamepadFromID(input::gamepad_for_source(source));
+  const SDL_JoystickID joystick = input::gamepad_for_source(source);
+  if (joystick == 0) {  // not a live controller
+    identities.erase(source);
+    playerIndices.erase(source);
+    return std::nullopt;
+  }
+  if (const auto it = identities.find(source); it != identities.end()) {
+    return it->second;
+  }
+  auto* gamepad = SDL_GetGamepadFromID(joystick);
   if (!gamepad) {
     return std::nullopt;
   }
@@ -660,6 +685,7 @@ std::optional<ControllerIdentity> controller_identity(input::SourceId source) {
   id.pid = SDL_GetGamepadProduct(gamepad);
   const char* name = SDL_GetGamepadName(gamepad);
   id.name = name ? name : "Controller";
+  identities.emplace(source, id);
   return id;
 }
 
@@ -761,6 +787,13 @@ void set_default_keyboard_bindings(uint32_t port, std::vector<Binding> bindings)
     });
 
     keyboardDefaults[port].insert(keyboardDefaults[port].end(), bindings.begin(), bindings.end());
+    ++generation;
+  }
+}
+
+void set_keyboard_enabled(uint32_t port, bool enabled) {
+  if (port < 4 && keyboardOff[port] == enabled) {
+    keyboardOff[port] = !enabled;
     ++generation;
   }
 }
@@ -1036,7 +1069,9 @@ uint64_t profile_generation() {
 
 std::shared_ptr<const binding::BindingSet> resolve_port(uint32_t port) {
   auto set = std::make_shared<binding::BindingSet>();
-  append(*set, ProfileTarget::keyboard(port));
+  if (port >= 4 || !keyboardOff[port]) {
+    append(*set, ProfileTarget::keyboard(port));
+  }
   if (auto source = port_controller(port)) {
     append(*set, ProfileTarget::controller(source));
   }

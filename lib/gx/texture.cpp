@@ -523,10 +523,13 @@ GXState::CopyTextureRef resolve_copy_texture(const GXState::CopyTextureKey& key)
   }
   ++copy->revision;
   current = *copy;
+  current.frame = s_frameCount;
   update_cache_stats();
   invalidate_bindings();
   return current;
 }
+
+uint64_t frame_count() noexcept { return s_frameCount; }
 
 size_t texture_source_size(u32 format, u32 width, u32 height, u32 mipCount) noexcept {
   if (width == 0 || height == 0 || mipCount == 0) {
@@ -605,6 +608,52 @@ void invalidate_replacement(uint64_t replacementId) noexcept {
   }
 }
 
+// A texture of one solid color, 8x8 or smaller: a game's white texture for flat fills (The Twin
+// Snakes draws its HUD fills and the sniper scope's and crawl view's masks with one). A texture
+// pack's replacement can add nothing to it, only compression error: the Dolphin pack's 32x32 BC7
+// of that white 8x8 has alpha 239-253 along two edges, and every black quad of the scope's mask let
+// the scene through along them (thin radial lines, the user's recording, 2026-11-27). Such a
+// texture keeps the game's own data. (RGBA8: 4x4 blocks of 16 AR pairs, then 16 GB pairs.)
+bool solid_small_texture(const GXTexObj_& obj) noexcept {
+  if (!obj.has_data() || obj.width() * obj.height() > 64) {
+    return false;
+  }
+  const auto* d = static_cast<const u8*>(obj.data);
+  const size_t size = texture_source_size(obj.format(), obj.width(), obj.height(), 1);
+  switch (obj.format()) {
+  case GX_TF_RGBA8:
+    if (size == 0 || size % 64 != 0) {
+      return false;
+    }
+    for (size_t i = 0; i < size; ++i) {
+      const size_t b = i % 64;
+      if (d[i] != d[b < 32 ? (b & 1) : 32 + (b & 1)]) {
+        return false;
+      }
+    }
+    return true;
+  case GX_TF_RGB565:
+  case GX_TF_RGB5A3:
+  case GX_TF_IA8:
+    for (size_t i = 2; i < size; ++i) {
+      if (d[i] != d[i & 1]) {
+        return false;
+      }
+    }
+    return size >= 2;
+  case GX_TF_I8:
+  case GX_TF_IA4:
+    for (size_t i = 1; i < size; ++i) {
+      if (d[i] != d[0]) {
+        return false;
+      }
+    }
+    return size >= 1;
+  default:
+    return false;
+  }
+}
+
 gfx::TextureHandle resolve_static_texture(const GXTexObj_& obj) {
   ZoneScoped;
 
@@ -625,7 +674,7 @@ gfx::TextureHandle resolve_static_texture(const GXTexObj_& obj) {
   if (!use_replacement(gfx::texture_replacement::find_pointer_replacement(obj), handle, replacementId)) {
     const bool buildSourceKey = gfx::texture_replacement::should_build_source_key() || BuildSourceKeyForDebug;
     keys = hash_texture_source(obj, nullptr, buildSourceKey);
-    if (keys->sourceKey.has_value()) {
+    if (keys->sourceKey.has_value() && !solid_small_texture(obj)) {
       use_replacement(gfx::texture_replacement::find_source_replacement(obj, *keys->sourceKey), handle, replacementId);
     }
   }

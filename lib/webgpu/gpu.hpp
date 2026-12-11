@@ -6,6 +6,7 @@
 #include "wgpu.hpp"
 
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <span>
 
@@ -60,6 +61,16 @@ extern bool g_astcTexturesSupported;
 extern bool g_textureComponentSwizzleSupported;
 extern bool g_dualSourceBlendingSupported;
 
+// HDR output (AuroraSetHdr), read by the presenter on the render worker
+struct HdrState {
+  std::atomic<bool> enabled{false};
+  std::atomic<float> paper{200.f};  // nits: the game's white and the interface
+  std::atomic<float> peak{1000.f};  // nits: where the game's highlights go
+  std::atomic<bool> active{false};  // frames are presented in HDR now
+  std::atomic<int> encoding{0};     // 0 scRGB (RGBA16Float), 1 HDR10 (RGB10A2Unorm, PQ in BT.2020)
+};
+extern HdrState g_hdr;
+
 bool initialize(AuroraBackend backend, bool allowCpu);
 void shutdown();
 void resize_efb(uint32_t width, uint32_t height);
@@ -74,7 +85,7 @@ struct ResampleUniformBlock {
   uint32_t samplerMode = 0;
   float frameWidth = 0.f;
   float frameHeight = 0.f;
-  uint32_t padding = 0;
+  float colorCorrection = 0.f; // CRT gamma correction strength: 0 off, 1 full
 };
 ResampleUniformBlock resample_uniform(uint32_t width, uint32_t height) noexcept;
 void resample(const wgpu::CommandEncoder& encoder, const TextureWithSampler& source,

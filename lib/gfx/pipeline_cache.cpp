@@ -5,6 +5,7 @@
 #include "resources.hpp"
 #include "hash.hpp"
 #include "../gx/pipeline.hpp"
+#include "../gx/uber.hpp"
 #include "../io.hpp"
 #ifdef AURORA_ENABLE_RMLUI
 #include "../rmlui/pipeline.hpp"
@@ -80,7 +81,11 @@ constexpr size_t BuildPipelinesPerFrame = 5;
 #else
 constexpr size_t BuildPipelinesPerFrame = 1;
 #endif
-static std::thread g_pipelineThread;
+// Several workers: creating a pipeline is mostly compiling its shaders (~25 ms each without
+// Dawn's blob cache, e.g. after a graphics driver update), and a game's whole cache is built at
+// startup. Pipeline building shares nothing but the device, which the one worker already used
+// next to the render threads.
+static std::vector<std::thread> g_pipelineThreads;
 static std::atomic_bool g_pipelineThreadEnd = false;
 static std::condition_variable g_pipelineQueueCv;
 static std::condition_variable g_pipelineReadyCv;
@@ -960,17 +965,15 @@ static void pipeline_worker() {
   tracy::SetThreadName("Pipeline compilation thread");
 #endif
 
-  bool hasMore = false;
   while (g_hasPipelineThread || g_pipelinesPerFrame < BuildPipelinesPerFrame) {
     PendingPipeline pending;
     {
       std::unique_lock lock{g_pipelineMutex};
       if (g_hasPipelineThread) {
-        if (!hasMore) {
-          g_pipelineQueueCv.wait(lock, [] {
-            return !g_pipelineQueue.empty() || !g_backgroundPipelineQueue.empty() || g_pipelineThreadEnd;
-          });
-        }
+        // (always the predicate: with several workers another may have taken what was left)
+        g_pipelineQueueCv.wait(lock, [] {
+          return !g_pipelineQueue.empty() || !g_backgroundPipelineQueue.empty() || g_pipelineThreadEnd;
+        });
       } else if (g_pipelineQueue.empty() && g_backgroundPipelineQueue.empty()) {
         return;
       }
@@ -987,7 +990,6 @@ static void pipeline_worker() {
       std::lock_guard lock{g_pipelineMutex};
       g_pipelines.try_emplace(pending.hash, std::move(result));
       g_pendingPipelines.erase(pending.hash);
-      hasMore = !g_pipelineQueue.empty() || !g_backgroundPipelineQueue.empty();
     }
     if (!g_hasPipelineThread) {
       g_pipelinesPerFrame += std::max(1u, pipelineCount);
@@ -1028,6 +1030,28 @@ static size_t load_pipeline_cache_entries(ShaderType type, uint32_t configVersio
     std::memcpy(&config, configBlob, sizeof(config));
     if (config.version != configVersion) {
       continue;
+    }
+    if constexpr (std::is_same_v<PipelineConfig, gx::PipelineConfig>) {
+      if (!gx::pipeline_config_valid(config)) {
+        static bool warned = false;
+        if (!warned) {
+          warned = true;
+          Log.warn("pipeline cache: skipping invalid GX pipeline rows");
+        }
+        continue;
+      }
+      // rows stored before normalization: the same shaders under the keys draws now use
+      gx::normalize_pipeline_config(config);
+      // ubershaders off (AuroraSetUberShaders(0) before initializing): the uber pipelines stored
+      // while they were on are not built either - each is derived again from the cached configs
+      // below once they are back on, so the rows are only skipped, not lost
+      if (gx::g_uberMode == gx::UberMode::Off && gx::is_uber_config(config)) {
+        continue;
+      }
+      // and each one's uber pipeline (its fixed-function state), built with the rest at startup
+      if (gx::g_uberMode != gx::UberMode::Off && !gx::is_uber_config(config)) {
+        remember_pipeline_config(type, gx::uber_pipeline_config(config), firstFrameUsed, false);
+      }
     }
 
     remember_pipeline_config(type, config, firstFrameUsed, false);
@@ -1146,7 +1170,11 @@ void initialize_pipeline_cache() {
     g_hasPipelineThread = false;
   } else {
     g_hasPipelineThread = true;
-    g_pipelineThread = std::thread(pipeline_worker);
+    const unsigned cores = std::max(1u, std::thread::hardware_concurrency());
+    const unsigned workers = std::clamp(cores / 2, 1u, 8u);
+    for (unsigned i = 0; i < workers; ++i) {
+      g_pipelineThreads.emplace_back(pipeline_worker);
+    }
   }
 
   const size_t loadedCount = load_pipeline_cache();
@@ -1165,7 +1193,10 @@ void shutdown_pipeline_cache() {
     g_pipelineThreadEnd = true;
     g_pipelineQueueCv.notify_all();
     g_pipelineReadyCv.notify_all();
-    g_pipelineThread.join();
+    for (auto& thread : g_pipelineThreads) {
+      thread.join();
+    }
+    g_pipelineThreads.clear();
   }
   g_hasPipelineThread = false;
 
@@ -1198,6 +1229,12 @@ void end_pipeline_frame() {
   if (!g_hasPipelineThread) {
     pipeline_worker();
   }
+}
+
+bool pipeline_ready(PipelineRef ref) {
+  std::lock_guard guard{g_pipelineMutex};
+  const auto it = g_pipelines.find(ref);
+  return it != g_pipelines.end() && it->second.main;
 }
 
 bool get_pipeline(PipelineRef ref, CompiledPipeline& pipeline) {

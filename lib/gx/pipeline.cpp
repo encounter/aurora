@@ -7,8 +7,11 @@
 
 #include "gx_fmt.hpp"
 #include "shader_info.hpp"
+#include "uber.hpp"
 
 #include <tracy/Tracy.hpp>
+
+#include <atomic>
 
 namespace aurora::gx {
 
@@ -16,7 +19,8 @@ gfx::CompiledPipeline create_pipeline(const PipelineConfig& config, const gfx::R
   ZoneScoped;
   const auto hash = xxh3_hash(layout.key, xxh3_hash(config, static_cast<HashType>(gfx::ShaderType::GX)));
   const auto create = [&](const PipelineOptions& options, const char* passName) {
-    const auto shader = build_shader(config.shaderConfig, layout, options.dstAlphaMode);
+    const auto shader = is_uber_config(config) ? build_uber_shader(config, layout, options.dstAlphaMode)
+                                               : build_shader(config.shaderConfig, layout, options.dstAlphaMode);
     const auto label = fmt::format("GX Pipeline {:x} {}", hash, passName);
     return build_pipeline(config, layout, options, {}, shader, label.c_str());
   };
@@ -60,6 +64,11 @@ gfx::CompiledPipeline create_pipeline(const PipelineConfig& config, const gfx::R
 void render(const DrawData& data, const wgpu::RenderPassEncoder& pass) {
   gfx::CompiledPipeline pipeline;
   if (!gfx::get_pipeline(data.pipeline, pipeline)) {
+#if defined(__cpp_lib_atomic_ref)
+    std::atomic_ref{gfx::detail::resources().stats.skippedDraws}.fetch_add(1, std::memory_order_relaxed);
+#else
+    __atomic_fetch_add(&gfx::detail::resources().stats.skippedDraws, 1, __ATOMIC_RELAXED);
+#endif
     return;
   }
   const auto& resources = gfx::detail::resources();

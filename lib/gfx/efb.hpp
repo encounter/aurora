@@ -28,9 +28,11 @@ AuroraWindowSize applied_size();
 AuroraWindowSize pending_size();
 AuroraWindowSize resolve_size(AuroraWindowSize size);
 AuroraWindowSize calculate_size(AuroraWindowSize size, uint32_t baseWidth, uint32_t baseHeight,
-                                float frameBufferScale, bool aspectFit) noexcept;
+                                float frameBufferScale, bool aspectFit, float displayAspect = 0.f) noexcept;
 void set_display_size(uint32_t width, uint32_t height, float scale);
 bool set_scale(float scale);
 bool set_aspect_fit(bool fit);
+// Widescreen: 0 = the game's own (logical) aspect, > 0 a fixed display aspect, < 0 the window's.
+bool set_display_aspect(float aspect);
 
 } // namespace aurora::gfx::efb

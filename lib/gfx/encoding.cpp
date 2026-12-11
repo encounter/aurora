@@ -35,9 +35,8 @@ constexpr Module Log{"aurora::gfx"};
 WGPURenderPipeline g_currentPipeline = nullptr;
 
 void apply_viewport(const wgpu::RenderPassEncoder& pass, const Viewport& vp) {
-  const float minDepth = gx::UseReversedZ ? 1.f - vp.zfar : vp.znear;
-  const float maxDepth = gx::UseReversedZ ? 1.f - vp.znear : vp.zfar;
-  pass.SetViewport(vp.left, vp.top, vp.width, vp.height, minDepth, maxDepth);
+  // The depth range is applied in the vertex shader (depth_range uniform).
+  pass.SetViewport(vp.left, vp.top, vp.width, vp.height, 0.f, 1.f);
 }
 
 void apply_scissor(const wgpu::RenderPassEncoder& pass, const ClipRect& sc, const wgpu::Extent3D& size) {
@@ -250,21 +249,31 @@ void render(wgpu::CommandEncoder& cmd, FramePacket& frame, RenderPass& passInfo,
   pass.End();
 
   if (passInfo.resolveTarget) {
-    const auto& dstSize = passInfo.resolveTarget->size;
+    const auto& dstRect = passInfo.resolveDstRect;
+    const bool partial = dstRect.width > 0 && dstRect.height > 0;
+    const auto dstWidth = partial ? static_cast<uint32_t>(dstRect.width) : passInfo.resolveTarget->size.width;
+    const auto dstHeight = partial ? static_cast<uint32_t>(dstRect.height) : passInfo.resolveTarget->size.height;
     const bool needsConversion = tex_copy_conv::needs_conversion(passInfo.resolveFormat);
-    const bool needsScaling = dstSize.width != static_cast<uint32_t>(passInfo.resolveRect.width) ||
-                              dstSize.height != static_cast<uint32_t>(passInfo.resolveRect.height);
+    const bool needsScaling = dstWidth != static_cast<uint32_t>(passInfo.resolveRect.width) ||
+                              dstHeight != static_cast<uint32_t>(passInfo.resolveRect.height);
     const bool isDepth = gx::is_depth_format(passInfo.resolveFormat);
+    wgpu::TextureView depthView = passInfo.copySourceDepthView;
     if (isDepth && passInfo.msaaSamples > 1) {
-      Log.fatal("Depth tex copies from multisampled EFB targets are not supported");
+      // (sample 0 of each pixel first, as Dolphin's depth copies with MSAA)
+      const auto& efbSize = passInfo.colorAttachments[SceneColorAttachmentIndex].size;
+      depthView = tex_copy_conv::resolve_depth_ms(cmd, passInfo.copySourceDepthView, efbSize.width, efbSize.height);
+      if (!depthView) {
+        Log.fatal("Depth tex copies from multisampled EFB targets are not supported");
+      }
     }
     const tex_copy_conv::ConvRequest convReq{
         .fmt = passInfo.resolveFormat,
         .srcFmt = passInfo.resolveSourceFormat,
-        .srcView = isDepth ? passInfo.copySourceDepthView : passInfo.copySourceView,
+        .srcView = isDepth ? depthView : passInfo.copySourceView,
         .uniformRange = passInfo.resolveUniformRange,
         .dst = passInfo.resolveTarget,
         .sampleFilter = needsScaling ? tex_copy_conv::SampleFilter::Linear : tex_copy_conv::SampleFilter::Nearest,
+        .dstRect = dstRect,
     };
     const bool needsOpaqueAlpha = !isDepth && !gx::efb_has_alpha(convReq.srcFmt);
     const bool sameFormat =
@@ -285,6 +294,11 @@ void render(wgpu::CommandEncoder& cmd, FramePacket& frame, RenderPass& passInfo,
       };
       const wgpu::TexelCopyTextureInfo dst{
           .texture = passInfo.resolveTarget->texture,
+          .origin =
+              wgpu::Origin3D{
+                  .x = partial ? static_cast<uint32_t>(dstRect.x) : 0,
+                  .y = partial ? static_cast<uint32_t>(dstRect.y) : 0,
+              },
       };
       const wgpu::Extent3D size{
           .width = static_cast<uint32_t>(passInfo.resolveRect.width),
@@ -331,7 +345,7 @@ void render(wgpu::CommandEncoder& cmd, FramePacket& frame, RenderPass& passInfo,
   if (passInfo.xfbDst) {
     const webgpu::gpu_prof::Zone zone{cmd, "XFB copy"};
     const wgpu::TexelCopyTextureInfo src{
-        .texture = passInfo.copySourceTexture,
+        .texture = passInfo.xfbSrc ? passInfo.xfbSrc : passInfo.copySourceTexture,
         .origin =
             wgpu::Origin3D{
                 .x = static_cast<uint32_t>(passInfo.xfbRect.x),
@@ -340,6 +354,7 @@ void render(wgpu::CommandEncoder& cmd, FramePacket& frame, RenderPass& passInfo,
     };
     const wgpu::TexelCopyTextureInfo dst{
         .texture = passInfo.xfbDst,
+        .origin = wgpu::Origin3D{.x = 0, .y = passInfo.xfbDstY},
     };
     const wgpu::Extent3D size{
         .width = static_cast<uint32_t>(passInfo.xfbRect.width),

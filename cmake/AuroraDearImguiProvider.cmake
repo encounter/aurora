@@ -27,7 +27,7 @@ if (NOT TARGET imgui)
                 ${imgui_SOURCE_DIR}/backends/imgui_impl_wgpu.cpp
         )
         target_compile_definitions(imgui_backends PRIVATE IMGUI_IMPL_WEBGPU_BACKEND_DAWN)
-        target_link_libraries(imgui_backends PRIVATE imgui ${AURORA_SDL3_TARGET} dawn::webgpu_dawn)
+        target_link_libraries(imgui_backends PRIVATE imgui ${AURORA_SDL3_TARGET} ${AURORA_WEBGPU_TARGET})
         target_link_libraries(imgui PUBLIC imgui_backends imgui_headers)
 
         if (TARGET Freetype::Freetype)

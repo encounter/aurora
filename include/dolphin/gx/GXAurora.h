@@ -92,6 +92,37 @@ extern "C" {
 #define GX_AURORA_LOAD_DISP_COPY_SRC 0x003B
 
 /**
+ * Where the next display copies land in the external frame buffer, for games that build
+ * one XFB from several copies (e.g. top and bottom halves rendered in separate EFB passes).
+ * Followed by:
+ *   s32 destination line within the XFB (logical lines)
+ *   u32 XFB height in logical lines (0 = the copy alone is the XFB, the default)
+ */
+#define GX_AURORA_LOAD_DISP_COPY_DST 0x003C
+#define GX_AURORA_SET_XFB_ADDRESS 0x0043 // u32 guest XFB base, u8 repeat the preceding display copy
+
+/**
+ * Widescreen: orthographic draws that follow take their coordinates as screen positions of the
+ * target as it is (e.g. corners a game projected from 3D with a camera already widened for the
+ * display): no 4:3 layout, no HUD anchoring. Followed by:
+ *   u8 1 = on, 0 = off (the default)
+ */
+#define GX_AURORA_SET_SCREEN_SPACE_2D 0x003D // u8: 0 off, 1 screen space, 2 kept at 4:3, centered
+
+/**
+ * The draws that follow fill the target where they cover most of it but stop short of its
+ * edges (e.g. a full-screen movie a game places in its 3D scene, sized for 4:3): along each
+ * axis an edge inside the target moves out to the target's edge, the draw stretched in
+ * between; edges already past it stay. Draws covering less than half of the target either way,
+ * or reaching behind the camera, are left alone. Followed by:
+ *   u8  1 = on, 0 = off (the default)
+ *   f32 x, f32 y: a shift (NDC) the projection carries that is not the frame's, e.g. a scissor
+ *       box offset folded into it to render part of the frame; the frame's edges are where
+ *       they are without it
+ */
+#define GX_AURORA_SET_FILL_SCREEN 0x003E
+
+/**
  * Draw primitives with the vertex count derived from a byte length, as written by
  * GXBegin(prim, fmt, GX_AUTO). Must be followed by a u8 draw opcode (vtxfmt|prim),
  * a u32 vertex data byte length, then that many bytes of vertex data. The byte length
@@ -184,6 +215,119 @@ typedef enum _AuroraViewportPolicy {
  * When AURORA_VIEWPORT_NATIVE is used, GXSetTexCopySrc/GXSetTexCopyDst will use native framebuffer resolution.
  */
 void AuroraSetViewportPolicy(AuroraViewportPolicy policy);
+
+/**
+ * Widescreen: the content framebuffer gets this display aspect (width / height) instead of the
+ * logical one (0 = off, < 0 = the window's aspect). Perspective projections are widened to it;
+ * orthographic draws keep their logical aspect, centered, unless they span the whole viewport
+ * width (backgrounds, fades, letterbox bars), which stretch to it.
+ */
+void AuroraSetDisplayAspect(float aspect);
+
+/**
+ * With a display aspect set: frames scanned out with fewer lines than the logical frame buffer
+ * (letterboxed cinematics) fill the screen instead: presented stretched to the full height, with
+ * their 3D framing opened up (vertically, or horizontally if the display is wider still) and their
+ * 2D squeezed to keep its shape.
+ */
+void AuroraSetLetterboxFill(bool fill);
+
+/**
+ * CRT gamma correction when presenting: 0 off, 1 the full filter (a component-video CRT's
+ * gamma and colors), more than 1 stronger (at most 2).
+ */
+void AuroraSetColorCorrection(float strength);
+
+/**
+ * HDR output: frames are presented on a 16-bit float surface (on Windows shown as scRGB, linear
+ * BT.709 with 1.0 = 80 nits), the game's picture with its white at paperWhiteNits and its
+ * highlights expanded toward peakNits (frames that draw no 3D scene - menus, all-2D screens - stay
+ * at paper white), the ImGui interface at paper white. Only while the surface offers that format;
+ * the caller turns it on only on a display in HDR mode. Off: SDR as before.
+ */
+void AuroraSetHdr(bool enabled, float paperWhiteNits, float peakNits);
+
+/**
+ * How HDR frames are sent: 0 scRGB (a 16-bit float surface; Direct3D 12, or Vulkan with the
+ * extended linear sRGB color space), 1 HDR10 (a 10-bit surface, PQ-encoded BT.2020; Vulkan with
+ * the HDR10 color space). On Vulkan something must give the swap chain that color space: Dawn
+ * creates it as sRGB (Twin Snakes Recomp has a layer for it).
+ */
+void AuroraSetHdrEncoding(int encoding);
+
+/** 1 while frames are presented in HDR (the surface took the HDR format), 0 otherwise. */
+int AuroraHdrActive(void);
+
+/**
+ * The VI's horizontal scaler: a composed XFB is presented this much wider than its pixels
+ * (the display width over the frame buffer's, e.g. 640 / 512 = 1.25 for a game that renders
+ * 512 pixels wide and lets the VI stretch them). 1 = no scaling.
+ */
+void AuroraSetXfbScaleX(float scale);
+
+/**
+ * Anisotropic filtering forced on (Dolphin's "Anisotropic Filtering" enhancement): textures that
+ * are mipmapped and not point-sampled get at least `level` (1 = off, the game's own request only;
+ * 2, 4, 8 or 16), with linear filtering, which anisotropy needs. Takes effect from the next draw.
+ */
+void AuroraSetForcedAnisotropy(uint16_t level);
+
+/**
+ * With a display aspect set: 2D draws (and off-center 3D ones) clearly on the left or right of
+ * the logical screen move to that edge of the wider target instead of keeping the 4:3 layout,
+ * e.g. for a game's HUD. Consecutive draws without state changes keep the first one's decision.
+ */
+void AuroraSetHudAnchoring(bool anchor);
+
+/**
+ * With HUD anchoring: a window of the HUD is open at one side (-1 left, 1 right, 0 none), laid out
+ * in the 4:3 frame from that side's edge (a list there and a panel next to it, e.g. a game's item
+ * window): every 2D piece reaching from that side to past the middle goes to that edge with it,
+ * so the window stays together.
+ */
+void AuroraSetHudWindowSide(int side);
+
+/**
+ * The HUD window (AuroraSetHudWindowSide) is still opening and the usual HUD is drawn with it (the
+ * other side's pieces too): a piece reaching into the far fifth of the 4:3 frame is not taken into
+ * the window's rows then. Once the window is fully open its rows may slide out that far.
+ */
+void AuroraSetHudWindowOpening(bool opening);
+
+/**
+ * The player aims in a first-person view (The Twin Snakes' Stinger): its sight's 2D pieces at the
+ * sides go to the screen's edges, but markers that follow a target (drawn where the game projects
+ * it with its widened view) keep their shape and go where the game put them. Told apart by their
+ * shape - slanted lines, tall line boxes, small squares - and by moving. Off while the game is paused.
+ */
+void AuroraSetHudAimView(bool aiming);
+
+/**
+ * Letterbox bars left out: an orthographic draw of two full-width quads, one from the top edge and
+ * one from the bottom edge, over a picture drawn to the whole frame (a game's cinematic bars).
+ */
+void AuroraSetNoLetterbox(bool on);
+/**
+ * Letterbox bars (letterbox_bars: The Twin Snakes' cutscenes and event cameras): 0 drawn, 1 left out (the
+ * whole picture behind them shows), 2 fill - on a widened target the 3D of a letterboxed frame is zoomed
+ * so the band between the bars fills the screen, the sides opening up, and the bars are left out (the
+ * band's framing kept: nothing the bars hid shows). (AuroraSetNoLetterbox(on): 1 or 0.)
+ */
+void AuroraSetLetterboxMode(int mode);
+
+/**
+ * Ubershaders: 0 off (a draw whose pipeline is still compiling is skipped), 1 hybrid (a generic
+ * shader draws it meanwhile; default), 2 exclusive (every draw uses the generic shader: testing).
+ */
+void AuroraSetUberShaders(int mode);
+
+/**
+ * With a display aspect set: perspective projections with these aspects (width / height) were
+ * already widened by the game for the wider target, like those at the logical aspect times the
+ * widening, and are shown as they are (e.g. a cinematic camera's 2.105 inside a full frame,
+ * widened to 2.105 times the widening). At most 8; replaces the previous list.
+ */
+void AuroraSetWidenedAspects(const float* aspects, u32 count);
 
 /**
  * Retrieves the current content framebuffer size.

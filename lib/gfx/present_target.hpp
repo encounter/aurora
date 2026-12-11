@@ -31,6 +31,7 @@ struct Request {
   wgpu::BindGroup rmlBindGroup;
   bool rmlOverlay = false;
   bool primary = false;
+  bool scene3d = true; // HDR: the frame drew the 3D scene (its highlights expand)
   imgui::DrawData imguiDrawData;
 };
 

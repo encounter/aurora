@@ -310,6 +310,11 @@ wgpu::SamplerDescriptor TextureBind::get_descriptor() const noexcept {
   float minLod = texObj.min_lod();
   float maxLod = texObj.max_lod();
   u16 maxAnisotropy = wgpu_aniso(texObj.max_aniso());
+  // Forced anisotropy (Dolphin's rule: not for textures point-sampled both ways)
+  if (const u16 forced = g_forcedAnisotropy.load(std::memory_order_relaxed);
+      forced > maxAnisotropy && (minFilter == wgpu::FilterMode::Linear || magFilter == wgpu::FilterMode::Linear)) {
+    maxAnisotropy = forced;
+  }
   if (ref && ref->isReplacement) {
     minLod = 0.f;
     maxLod = 1000.f;

@@ -136,6 +136,17 @@ wgpu::Surface create_surface(const wgpu::Instance& instance, const AuroraSurface
     break;
   }
 #endif
+#if defined(__PROSPERO__)
+  case AURORA_SURFACE_PS5_DISPLAY_PLANE: {
+    // Dawn's PS5 surface source (patches/dawn/0001-ps5-platform.patch): the mode asked for, else the first
+    auto native = std::make_shared<wgpu::SurfaceSourcePS5DisplayPlane>();
+    native->width = desc.width;
+    native->height = desc.height;
+    native->refreshMilliHz = desc.ps5.refreshMilliHz;
+    source = std::move(native);
+    break;
+  }
+#endif
   default:
     return nullptr;
   }

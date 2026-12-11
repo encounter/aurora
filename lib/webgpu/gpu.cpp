@@ -90,6 +90,7 @@ struct Uniforms {
     sampler_mode: u32,
     frame_width: f32,
     frame_height: f32,
+    color_correction: f32,
 };
 
 struct VertexOutput {
@@ -169,11 +170,25 @@ fn sample_area(frag_position: vec4<f32>) -> vec4<f32> {
 
 // END AREA SAMPLER REGION
 
+// strength 1: the full filter; 0 leaves the color as it is
+fn apply_color_correction(rgb: vec3<f32>, strength: f32) -> vec3<f32> {
+    let weights = vec3<f32>(0.212656, 0.715158, 0.072186);
+    let saturation = max(rgb.r, max(rgb.g, rgb.b)) - min(rgb.r, min(rgb.g, rgb.b));
+    let vibrant = mix(vec3<f32>(dot(weights, rgb)), rgb, 1.0 + 0.15 * strength * (1.0 - saturation));
+    let luma = dot(weights, vibrant);
+    let chroma = vibrant - vec3<f32>(luma);
+    let curve = luma * luma * luma * (luma * (luma * 6.0 - 15.0) + 10.0);
+    return clamp(vec3<f32>(mix(luma, curve, 0.225 * strength)) + chroma, vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     var color = textureSample(t, s, in.uv);
     if (uniforms.sampler_mode == 1u) {
         color = sample_area(in.position);
+    }
+    if (uniforms.color_correction > 0.0) {
+        return vec4(apply_color_correction(color.rgb, uniforms.color_correction), 1.0);
     }
     return vec4(color.rgb, 1.0);
 }
@@ -391,6 +406,8 @@ bool enable_normal_buffer() {
   g_graphicsConfig.normalBuffer = true;
   return true;
 }
+
+HdrState g_hdr;
 
 wgpu::RenderPipeline copy_pipeline(wgpu::TextureFormat format, bool premultipliedAlpha) {
   if (const auto it = g_CopyPipelines.find(format); it != g_CopyPipelines.end()) {

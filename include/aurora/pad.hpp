@@ -112,6 +112,9 @@ bool set_settings(ProfileTarget target, ProfileSettings settings);
 void reset_to_defaults(ProfileTarget target);
 void clear_bindings(ProfileTarget target);
 void set_default_keyboard_bindings(uint32_t port, std::vector<binding::Binding> bindings);
+// Off: the port reads no keyboard bindings (defaults and the player's own stay stored); the game
+// reads the keyboard itself then.
+void set_keyboard_enabled(uint32_t port, bool enabled);
 void set_default_controller_bindings(std::vector<binding::Binding> bindings);
 [[nodiscard]] std::vector<binding::ControlId> find_conflicts(ProfileTarget target, binding::ControlId control,
                                                              const binding::PhysicalInput& input);

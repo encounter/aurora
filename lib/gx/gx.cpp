@@ -130,31 +130,53 @@ wgpu::BlendState to_blend_state(GXBlendMode mode, GXBlendFactor srcFac, GXBlendF
         .dstFactor = wgpu::BlendFactor::One,
     };
     break;
-  case GX_BM_LOGIC:
+  case GX_BM_LOGIC: {
+    // WebGPU has no logic ops: each one becomes the blend equation (s * Fs + d * Fd, s the
+    // shader's output, d the EFB) that gives the op's result for channels at 0 or 1, what games
+    // use them for (masks): a & b = a * b, ~a = 1 - a, a | b = a + b * (1 - a). Ops that need
+    // a constant 1 have no such equation and get the nearest one, exact when the shader writes
+    // 1 (white), with a warning the first time.
+    using F = wgpu::BlendFactor;
+    const auto eq = [&](F s, F d) {
+      colorBlendComponent = {.operation = wgpu::BlendOperation::Add, .srcFactor = s, .dstFactor = d};
+    };
     switch (op) {
-      DEFAULT_FATAL("unsupported logic op {}", underlying(op));
-    case GX_LO_CLEAR:
-      colorBlendComponent = {
-          .operation = wgpu::BlendOperation::Add,
-          .srcFactor = wgpu::BlendFactor::Zero,
-          .dstFactor = wgpu::BlendFactor::Zero,
-      };
+      DEFAULT_FATAL("invalid logic op {}", underlying(op));
+    case GX_LO_CLEAR: eq(F::Zero, F::Zero); break;              // 0
+    case GX_LO_AND: eq(F::Zero, F::Src); break;                 // s & d
+    case GX_LO_REVAND: eq(F::OneMinusDst, F::Zero); break;      // s & ~d
+    case GX_LO_COPY: eq(F::One, F::Zero); break;                // s
+    case GX_LO_INVAND: eq(F::Zero, F::OneMinusSrc); break;      // ~s & d
+    case GX_LO_NOOP: eq(F::Zero, F::One); break;                // d
+    case GX_LO_XOR: eq(F::OneMinusDst, F::OneMinusSrc); break;  // s & ~d | ~s & d
+    case GX_LO_OR: eq(F::One, F::OneMinusSrc); break;           // s | d
+    // the rest, exact when s = 1:
+    case GX_LO_NOR:      // ~(s | d) -> 0
+    case GX_LO_INVCOPY:  // ~s -> 0
+      eq(F::Zero, F::Zero);
       break;
-    case GX_LO_COPY:
-      colorBlendComponent = {
-          .operation = wgpu::BlendOperation::Add,
-          .srcFactor = wgpu::BlendFactor::One,
-          .dstFactor = wgpu::BlendFactor::Zero,
-      };
+    case GX_LO_INV:   // ~d -> ~d (s * (1 - d))
+    case GX_LO_NAND:  // ~(s & d) -> ~d
+      eq(F::OneMinusDst, F::Zero);
       break;
-    case GX_LO_NOOP:
-      colorBlendComponent = {
-          .operation = wgpu::BlendOperation::Add,
-          .srcFactor = wgpu::BlendFactor::Zero,
-          .dstFactor = wgpu::BlendFactor::One,
-      };
+    case GX_LO_EQUIV:  // ~(s ^ d) -> d
+    case GX_LO_INVOR:  // ~s | d -> d
+      eq(F::Zero, F::One);
+      break;
+    case GX_LO_REVOR:  // s | ~d -> 1
+    case GX_LO_SET:    // 1 -> 1 (s + d * (1 - s))
+      eq(F::One, F::OneMinusSrc);
       break;
     }
+    static u32 s_warned = 0;
+    const u32 inexact = (1u << GX_LO_NOR) | (1u << GX_LO_EQUIV) | (1u << GX_LO_INV) | (1u << GX_LO_REVOR) |
+                        (1u << GX_LO_INVCOPY) | (1u << GX_LO_INVOR) | (1u << GX_LO_NAND) | (1u << GX_LO_SET);
+    if ((inexact >> underlying(op)) & 1 && !((s_warned >> underlying(op)) & 1)) {
+      s_warned |= 1u << underlying(op);
+      Log.warn("logic op {} approximated with blending", underlying(op));
+    }
+    break;
+  }
     break;
   }
   if (dualSource) {
@@ -207,6 +229,7 @@ wgpu::PrimitiveState to_primitive_state(GXCullMode gx_cullMode) {
   case GX_CULL_BACK:
     cullMode = wgpu::CullMode::Back;
     break;
+  case GX_CULL_ALL: // polygon draws are skipped (command_processor.cpp); lines/points draw
   case GX_CULL_NONE:
     break;
   }
@@ -235,6 +258,14 @@ Vec2<uint32_t> logical_fb_size() noexcept {
   return gfx::is_offscreen() ? gfx::get_render_target_size() : vi::configured_fb_size();
 }
 
+bool is_radar_camera_rect(float left, float top, float width, float height) noexcept {
+  // shadow viewport sits two pixels inside this half-size rect.
+  if (left == 376.f && std::abs(top - 30.f) <= 0.5f) {
+    return (width == 120.f && height == 104.f) || (width == 60.f && height == 52.f);
+  }
+  return left == 378.f && std::abs(top - 32.f) <= 0.5f && width == 56.f && height == 48.f;
+}
+
 gfx::Viewport map_logical_viewport(const gfx::Viewport& logicalViewport) noexcept {
   if (g_gxState.viewportPolicy == AURORA_VIEWPORT_NATIVE) {
     return logicalViewport;
@@ -248,10 +279,18 @@ gfx::Viewport map_logical_viewport(const gfx::Viewport& logicalViewport) noexcep
 
   const float scaleX = static_cast<float>(targetWidth) / static_cast<float>(logicalFbWidth);
   const float scaleY = static_cast<float>(targetHeight) / static_cast<float>(logicalFbHeight);
+  float left = logicalViewport.left * scaleX;
+  float width = logicalViewport.width * scaleX;
+  if (is_radar_camera_rect(logicalViewport.left, logicalViewport.top, logicalViewport.width, logicalViewport.height) &&
+      !gfx::is_offscreen() && scaleX > scaleY * 1.002f) {
+    const float anchor = g_gxState.hudAnchoring ? 512.f : 256.f;
+    left = anchor * scaleX + (logicalViewport.left - anchor) * scaleY;
+    width = logicalViewport.width * scaleY;
+  }
   return {
-      .left = logicalViewport.left * scaleX,
+      .left = left,
       .top = logicalViewport.top * scaleY,
-      .width = logicalViewport.width * scaleX,
+      .width = width,
       .height = logicalViewport.height * scaleY,
       .znear = logicalViewport.znear,
       .zfar = logicalViewport.zfar,
@@ -272,9 +311,15 @@ gfx::ClipRect map_logical_scissor(const gfx::ClipRect& logicalScissor) noexcept 
   const float scaleX = static_cast<float>(targetWidth) / static_cast<float>(logicalFbWidth);
   const float scaleY = static_cast<float>(targetHeight) / static_cast<float>(logicalFbHeight);
 
-  const float left = static_cast<float>(logicalScissor.x) * scaleX;
+  float left = static_cast<float>(logicalScissor.x) * scaleX;
   const float top = static_cast<float>(logicalScissor.y) * scaleY;
-  const float right = static_cast<float>(logicalScissor.x + logicalScissor.width) * scaleX;
+  float right = static_cast<float>(logicalScissor.x + logicalScissor.width) * scaleX;
+  if (is_radar_camera_rect(logicalScissor.x, logicalScissor.y, logicalScissor.width, logicalScissor.height)) {
+    const auto vp = map_logical_viewport({float(logicalScissor.x), float(logicalScissor.y),
+                                          float(logicalScissor.width), float(logicalScissor.height), 0.f, 1.f});
+    left = vp.left;
+    right = left + vp.width;
+  }
   const float bottom = static_cast<float>(logicalScissor.y + logicalScissor.height) * scaleY;
 
   const auto mappedLeft = std::clamp(static_cast<int32_t>(std::floor(left)), 0, static_cast<int32_t>(targetWidth));
@@ -294,7 +339,8 @@ gfx::ClipRect map_logical_scissor(const gfx::ClipRect& logicalScissor) noexcept 
 
 void set_logical_viewport(const gfx::Viewport& viewport) noexcept {
   if (viewport.left != g_gxState.logicalViewport.left || viewport.width != g_gxState.logicalViewport.width ||
-      viewport.height != g_gxState.logicalViewport.height) {
+      viewport.height != g_gxState.logicalViewport.height || viewport.znear != g_gxState.logicalViewport.znear ||
+      viewport.zfar != g_gxState.logicalViewport.zfar) {
     g_gxState.dirty |= DirtyUniform;
   }
   g_gxState.logicalViewport = viewport;
@@ -312,6 +358,8 @@ void set_render_viewport(const gfx::Viewport& viewport) noexcept {
 
 void set_logical_scissor(const gfx::ClipRect& scissor) noexcept {
   g_gxState.logicalScissor = scissor;
+  g_gxState.scissorChanged = true;
+  g_gxState.hudScissorAdjusted = false;
   set_render_scissor(map_logical_scissor(g_gxState.logicalScissor));
 }
 
@@ -375,6 +423,33 @@ wgpu::RenderPipeline build_pipeline(const PipelineConfig& config, const gfx::Ren
   return g_device.CreateRenderPipeline(&descriptor);
 }
 
+// The konst selectors live in TEV_KSEL registers shared by pairs of stages and keep what the
+// last draw set, so a stage that reads no KONST input still carries one. In the pipeline key
+// that made up to three pipelines of one shader (Rogue Leader: 6,132 cached, 2,123 distinct),
+// and a draw whose variant was not built yet was skipped until it was: objects popped in.
+void normalize_pipeline_config(PipelineConfig& config) noexcept {
+  auto& sc = config.shaderConfig;
+  for (u32 i = 0; i < sc.tevStageCount && i < MaxTevStages; ++i) {
+    auto& stage = sc.tevStages[i];
+    const auto& c = stage.colorPass;
+    const auto& a = stage.alphaPass;
+    if (c.a != GX_CC_KONST && c.b != GX_CC_KONST && c.c != GX_CC_KONST && c.d != GX_CC_KONST) {
+      stage.kcSel = TevStage{}.kcSel;
+    }
+    if (a.a != GX_CA_KONST && a.b != GX_CA_KONST && a.c != GX_CA_KONST && a.d != GX_CA_KONST) {
+      stage.kaSel = TevStage{}.kaSel;
+    }
+  }
+}
+
+bool pipeline_config_valid(const PipelineConfig& config) noexcept {
+  const auto& sc = config.shaderConfig;
+  const auto& ac = sc.alphaCompare;
+  return static_cast<u32>(ac.comp0) <= GX_ALWAYS && static_cast<u32>(ac.comp1) <= GX_ALWAYS &&
+         static_cast<u32>(ac.op) <= GX_AOP_XNOR && sc.tevStageCount <= MaxTevStages &&
+         sc.numIndStages <= MaxIndStages;
+}
+
 void populate_pipeline_config(PipelineConfig& config, GXPrimitive primitive, GXVtxFmt fmt) noexcept {
   ZoneScoped;
 
@@ -432,12 +507,14 @@ void populate_pipeline_config(PipelineConfig& config, GXPrimitive primitive, GXV
     config.shaderConfig.lineMode = 3;
   } else {
     config.shaderConfig.lineMode = 0;
+    config.shaderConfig.zFreeze = g_gxState.zFreeze;
   }
   config.shaderConfig.tevSwapTable = g_gxState.tevSwapTable;
   for (u8 i = 0; i < g_gxState.numTevStages; ++i) {
     config.shaderConfig.tevStages[i] = g_gxState.tevStages[i];
   }
   config.shaderConfig.tevStageCount = g_gxState.numTevStages;
+  normalize_pipeline_config(config);
   for (u8 i = 0; i < g_gxState.numIndStages; ++i) {
     config.shaderConfig.indStages[i] = g_gxState.indStages[i];
   }

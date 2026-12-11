@@ -36,6 +36,10 @@ set(AURORA_DAWN_PROVIDER "${_default_provider}" CACHE STRING
 set_property(CACHE AURORA_DAWN_PROVIDER PROPERTY STRINGS auto vendor system package)
 set(AURORA_DAWN_LINKAGE "${_default_linkage}" CACHE STRING "Dawn linkage type preference")
 set_property(CACHE AURORA_DAWN_LINKAGE PROPERTY STRINGS shared static)
+# The WebGPU implementation linked in Dawn's place (Dawn still provides the headers); without Dawn's extensions
+# (toggles, cache callbacks, its instance descriptor) when AURORA_WEBGPU_DAWN is OFF
+set(AURORA_WEBGPU_TARGET dawn::webgpu_dawn CACHE STRING "WebGPU implementation to link")
+option(AURORA_WEBGPU_DAWN "Use Dawn-only WebGPU extensions" ON)
 
 # SDL3
 set(AURORA_SDL3_PROVIDER "${_default_provider}" CACHE STRING

@@ -278,6 +278,13 @@ std::vector<Binding> default_pad_bindings(input::SourceId source) {
   case SDL_GAMEPAD_TYPE_XBOXONE:
     buttons = &g_defaultButtonsXBox360;
     break;
+#if defined(__PROSPERO__)
+  case SDL_GAMEPAD_TYPE_PS5:
+    // PS5 (the DualSense of a PS5 title): the GameCube buttons by position, as on an Xbox pad: cross A,
+    // square B, circle X, triangle Y (the standard table goes by label: circle B, square X)
+    buttons = &g_defaultButtonsXBox360;
+    break;
+#endif
   case SDL_GAMEPAD_TYPE_GAMECUBE:
     buttons = &g_defaultButtonsGamecube;
     break;

@@ -87,7 +87,10 @@ if (AURORA_ENABLE_RMLUI)
 endif ()
 
 if (AURORA_ENABLE_GX)
-    target_compile_definitions(aurora_core PUBLIC AURORA_ENABLE_GX WEBGPU_DAWN)
+    target_compile_definitions(aurora_core PUBLIC AURORA_ENABLE_GX)
+    if (AURORA_WEBGPU_DAWN)
+        target_compile_definitions(aurora_core PUBLIC WEBGPU_DAWN)
+    endif ()
     target_sources(aurora_core PRIVATE
             lib/webgpu/gpu.cpp
             lib/webgpu/gpu_cache.cpp
@@ -98,7 +101,7 @@ if (AURORA_ENABLE_GX)
     if (CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "GNU")
         set_source_files_properties(lib/dawn/TracyPlatform.cpp PROPERTIES COMPILE_FLAGS -fno-rtti)
     endif ()
-    target_link_libraries(aurora_core PRIVATE dawn::webgpu_dawn)
+    target_link_libraries(aurora_core PRIVATE ${AURORA_WEBGPU_TARGET})
     if (DAWN_ENABLE_VULKAN)
         target_compile_definitions(aurora_core PRIVATE DAWN_ENABLE_BACKEND_VULKAN)
     endif ()

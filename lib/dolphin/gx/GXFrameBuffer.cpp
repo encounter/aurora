@@ -29,11 +29,106 @@ aurora::Vec2<uint32_t> scale_copy_dst(u32 logicalWidth, u32 logicalHeight) {
   const auto scaledHeight = std::max<u32>(static_cast<u32>(std::lround(static_cast<float>(logicalHeight) * scaleY)), 1);
   return {scaledWidth, scaledHeight};
 }
+
+// GX textures are stored in tiles: the texel rows of one row of tiles and its bytes, for a
+// texture `width` texels wide. False for formats without a fixed tiling here.
+bool tile_rows(u32 format, u32 width, u32& rows, u32& rowBytes) {
+  u32 tileW = 4, tileBytes = 32;
+  switch (format) {
+  case GX_TF_I4: case GX_TF_C4: case GX_TF_CMPR: case GX_CTF_R4: case GX_CTF_Z4:
+    tileW = 8, rows = 8;
+    break;
+  case GX_TF_I8: case GX_TF_IA4: case GX_TF_C8: case GX_CTF_RA4: case GX_CTF_A8: case GX_CTF_R8: case GX_CTF_G8:
+  case GX_CTF_B8: case GX_TF_Z8: case GX_CTF_Z8M: case GX_CTF_Z8L:
+    tileW = 8, rows = 4;
+    break;
+  case GX_TF_IA8: case GX_TF_RGB565: case GX_TF_RGB5A3: case GX_TF_C14X2: case GX_CTF_RA8: case GX_CTF_RG8:
+  case GX_CTF_GB8: case GX_TF_Z16: case GX_CTF_Z16L:
+    rows = 4;
+    break;
+  case GX_TF_RGBA8: case GX_TF_Z24X8:
+    rows = 4, tileBytes = 64;
+    break;
+  default:
+    return false;
+  }
+  rowBytes = (width + tileW - 1) / tileW * tileBytes;
+  return true;
+}
+
+// A texture copy whose destination lies inside an earlier copy's texture in memory (same format
+// and width, starting on one of its rows of tiles) writes those rows of it, as on hardware: the
+// copy only overwrites that part of the texture. Rogue Leader copies the EFB at half size for
+// the Maw prison's force field (a 320x240 refraction texture), then two 640x16 bands into its
+// first and last 8 rows; each band became a texture of its own at that address, and the field
+// sampled a 320x8 strip stretched over its whole surface.
+// Only copies made in the current frame count: an older one may be memory the game has reused.
+aurora::gx::GXState::CopyTextureRef* enclosing_copy(const void* dest, u32 width, u32 height, GXTexFmt format,
+                                                    u32& firstRow) {
+  u32 tileRows = 0, rowBytes = 0;
+  if (!tile_rows(format, width, tileRows, rowBytes) || rowBytes == 0) {
+    return nullptr;
+  }
+  const auto* d = static_cast<const u8*>(dest);
+  const uint64_t frame = aurora::gx::texture::frame_count();
+  aurora::gx::GXState::CopyTextureRef* best = nullptr;
+  for (auto& [addr, ref] : g_gxState.copyTextures) {
+    if (!ref || ref.frame != frame || ref.key.format != format || ref.width != width || ref.height <= height) {
+      continue;
+    }
+    const auto* base = static_cast<const u8*>(addr);
+    if (d < base) {
+      continue;
+    }
+    const size_t offset = static_cast<size_t>(d - base);
+    if (offset % rowBytes != 0) {
+      continue;
+    }
+    const size_t row = offset / rowBytes * tileRows;
+    if (row + height > ref.height || (best != nullptr && best->height >= ref.height)) {
+      continue;
+    }
+    best = &ref;
+    firstRow = static_cast<u32>(row);
+  }
+  return best;
+}
 } // namespace
 
 namespace aurora::gx {
 void copy_tex(const void* dest, GXBool clear) noexcept {
+  {
+    // remembered: draws into this rectangle (from the next frame on) render a texture
+    const auto& src = g_gxState.texCopySrc;
+    auto& rects = g_gxState.rttRects;
+    const bool known = std::any_of(rects.begin(), rects.end(), [&](const gfx::ClipRect& r) {
+      return r.x == src.x && r.y == src.y && r.width == src.width && r.height == src.height;
+    });
+    if (!known) {
+      rects[g_gxState.rttRectNext++ % rects.size()] = src;
+    }
+  }
   const auto rect = map_logical_scissor(g_gxState.texCopySrc);
+  u32 firstRow = 0;
+  if (auto* outer = enclosing_copy(dest, g_gxState.texCopyDstWidth, g_gxState.texCopyDstHeight,
+                                   g_gxState.texCopyFmt, firstRow)) {
+    const auto& size = outer->handle->size;
+    const float scaleY = static_cast<float>(size.height) / static_cast<float>(outer->height);
+    const auto top = static_cast<int32_t>(std::lround(static_cast<float>(firstRow) * scaleY));
+    const auto bottom = static_cast<int32_t>(
+        std::lround(static_cast<float>(firstRow + g_gxState.texCopyDstHeight) * scaleY));
+    if (bottom > top) {
+      ++outer->revision;
+      const auto clearColor = clear && g_gxState.colorUpdate;
+      const auto clearAlpha = clear && g_gxState.alphaUpdate && efb_has_alpha(g_gxState.pixelFmt);
+      const auto clearDepth = clear && g_gxState.depthUpdate;
+      gfx::resolve_pass_into(outer->handle, rect, clearColor, clearAlpha, clearDepth, g_gxState.clearColor,
+                             clear_depth_value(), g_gxState.texCopyFmt, g_gxState.pixelFmt,
+                             {0, top, static_cast<int32_t>(size.width), bottom - top});
+      texture::invalidate_bindings();
+      return;
+    }
+  }
   const auto [dstWidth, dstHeight] = scale_copy_dst(g_gxState.texCopyDstWidth, g_gxState.texCopyDstHeight);
   const auto texCopyFmt = g_gxState.texCopyFmt;
   const auto copy = texture::resolve_copy_texture({
@@ -63,7 +158,24 @@ void copy_disp(GXBool clear) noexcept {
   const auto clearColor = clear && g_gxState.colorUpdate;
   const auto clearAlpha = clear && g_gxState.alphaUpdate && efb_has_alpha(g_gxState.pixelFmt);
   const auto clearDepth = clear && g_gxState.depthUpdate;
-  gfx::copy_disp(rect, clearColor, clearAlpha, clearDepth, g_gxState.clearColor, clear_depth_value());
+  // Destination within a composed XFB (logical -> host pixels). Every copy into it takes the
+  // frame buffer's one scale: a scale from each copy's own rounded rect differs between copies
+  // at fractional scales (900 / 480: the top half's rect 424 rows, the bottom's 425), and the
+  // XFB height following it changed between the halves of one frame, so the second half's copy
+  // started a new XFB and the first half was lost.
+  s32 dstY = 0;
+  u32 xfbHeight = 0;
+  if (g_gxState.xfbHeight != 0 && g_gxState.dispCopySrc.height > 0) {
+    const auto [logicalWidth, logicalHeight] = logical_fb_size();
+    const auto [targetWidth, targetHeight] = gfx::get_render_target_size();
+    const float scale = g_gxState.viewportPolicy == AURORA_VIEWPORT_NATIVE || logicalHeight == 0 || targetHeight == 0
+                            ? 1.f
+                            : static_cast<float>(targetHeight) / static_cast<float>(logicalHeight);
+    dstY = static_cast<s32>(static_cast<float>(g_gxState.dispCopyDstY) * scale + 0.5f);
+    xfbHeight = static_cast<u32>(static_cast<float>(g_gxState.xfbHeight) * scale + 0.5f);
+  }
+  gfx::copy_disp(rect, clearColor, clearAlpha, clearDepth, g_gxState.clearColor, clear_depth_value(), dstY,
+                 xfbHeight);
 }
 
 void clear_efb(const gfx::ClipRect& logicalRect, bool wholeTarget, bool clearColor, bool clearAlpha, bool clearDepth,
