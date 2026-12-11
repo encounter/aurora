@@ -16,6 +16,7 @@ AuroraWindowSize g_displaySize{};
 std::optional<State> g_applied;
 float g_scale = 0.f;
 bool g_aspectFit = false;
+float g_displayAspect = 0.f;
 
 uint32_t extent(double value) {
   return static_cast<uint32_t>(std::clamp(std::round(value), 1.0, static_cast<double>(UINT32_MAX)));
@@ -35,7 +36,7 @@ AuroraWindowSize display_size(uint32_t width, uint32_t height, float scale) {
 } // namespace
 
 AuroraWindowSize calculate_size(AuroraWindowSize size, uint32_t baseWidth, uint32_t baseHeight,
-                                float frameBufferScale, bool aspectFit) noexcept {
+                                float frameBufferScale, bool aspectFit, float displayAspect) noexcept {
   baseWidth = std::max(1u, baseWidth);
   baseHeight = std::max(1u, baseHeight);
   if (!std::isfinite(size.scale) || size.scale <= 0.f) {
@@ -52,6 +53,24 @@ AuroraWindowSize calculate_size(AuroraWindowSize size, uint32_t baseWidth, uint3
   }
   const double baseAspect = static_cast<double>(baseWidth) / baseHeight;
   const double nativeAspect = static_cast<double>(nativeWidth) / nativeHeight;
+
+  if (displayAspect != 0.f && std::isfinite(displayAspect)) {
+    // Display aspect override (widescreen): > 0 a fixed aspect, letterboxed in the window;
+    // < 0 the window's own aspect. The height follows the scale (or the window), the width the
+    // aspect.
+    const double aspect = displayAspect > 0.f ? static_cast<double>(displayAspect) : nativeAspect;
+    if (std::isfinite(frameBufferScale) && frameBufferScale > 0.f) {
+      size.fb_height = extent(baseHeight * static_cast<double>(frameBufferScale));
+      size.fb_width = extent(size.fb_height * aspect);
+    } else if (nativeAspect > aspect) {
+      size.fb_height = nativeHeight;
+      size.fb_width = extent(nativeHeight * aspect);
+    } else {
+      size.fb_width = nativeWidth;
+      size.fb_height = extent(nativeWidth / aspect);
+    }
+    return size;
+  }
 
   if (std::isfinite(frameBufferScale) && frameBufferScale > 0.f) {
     size.fb_width = extent(baseWidth * static_cast<double>(frameBufferScale));
@@ -107,6 +126,17 @@ bool set_scale(float scale) {
   return true;
 }
 
+bool set_display_aspect(float aspect) {
+  std::lock_guard lock{g_configMutex};
+  aspect = std::isfinite(aspect) ? aspect : 0.f;
+  if (g_displayAspect == aspect) {
+    return false;
+  }
+
+  g_displayAspect = aspect;
+  return true;
+}
+
 bool set_aspect_fit(bool fit) {
   std::lock_guard lock{g_configMutex};
   if (g_aspectFit == fit) {
@@ -120,7 +150,7 @@ bool set_aspect_fit(bool fit) {
 AuroraWindowSize resolve_size(AuroraWindowSize size) {
   const auto [baseWidth, baseHeight] = vi::configured_fb_size();
   std::lock_guard lock{g_configMutex};
-  return calculate_size(size, baseWidth, baseHeight, g_scale, g_aspectFit);
+  return calculate_size(size, baseWidth, baseHeight, g_scale, g_aspectFit, g_displayAspect);
 }
 
 AuroraWindowSize pending_size() {
@@ -137,7 +167,7 @@ AuroraWindowSize pending_size() {
     }
   }
 
-  return calculate_size(size, baseWidth, baseHeight, g_scale, g_aspectFit);
+  return calculate_size(size, baseWidth, baseHeight, g_scale, g_aspectFit, g_displayAspect);
 }
 
 AuroraWindowSize applied_size() {
@@ -177,7 +207,7 @@ State prepare_frame(bool commit) {
         size.native_fb_height = baseHeight;
       }
     }
-    size = calculate_size(size, baseWidth, baseHeight, g_scale, g_aspectFit);
+    size = calculate_size(size, baseWidth, baseHeight, g_scale, g_aspectFit, g_displayAspect);
   }
 
   webgpu::resize_efb(size.fb_width, size.fb_height);

@@ -66,9 +66,25 @@ GXPixelFmt decode_pixel_fmt(u32 peCtrl, u32 cmode1) noexcept {
   }
 }
 
+// The texgen count indexes the texgen arrays (MaxTexCoord = 8), but its fields hold more: BP
+// genMode has 4 bits, XF 0x103F a whole word. A larger count made populate_pipeline_config copy
+// tcgs past the end of the shader config's array into its alphaCompare (from the texCoordScales
+// that follow tcgs in GXState) and abort in a pipeline worker. Clamped, as hardware has only 8.
+static u8 clamp_num_texgens(u32 count, const char* source) noexcept {
+  if (count > MaxTexCoord) {
+    static bool warned = false;
+    if (!warned) {
+      warned = true;
+      Log.warn("{}: {} texgens, clamped to {}", source, count, MaxTexCoord);
+    }
+    return MaxTexCoord;
+  }
+  return static_cast<u8>(count);
+}
+
 // genMode (0x00)
 void bp_gen_mode(u8, u32 value) noexcept {
-  g_gxState.numTexGens = reg_get(value, 4, 0);
+  g_gxState.numTexGens = clamp_num_texgens(reg_get(value, 4, 0), "BP genMode");
   g_gxState.numChans = reg_get(value, 3, 4);
   g_gxState.numTevStages = reg_get(value, 4, 10) + 1;
   u32 hwCull = reg_get(value, 2, 14);
@@ -85,6 +101,7 @@ void bp_gen_mode(u8, u32 value) noexcept {
     break;
   }
   g_gxState.numIndStages = reg_get(value, 3, 16);
+  g_gxState.zFreeze = reg_get(value, 1, 19) != 0;
   g_gxState.xfRegValid.reset(0x09);
   g_gxState.xfRegValid.reset(0x3F);
 }
@@ -278,6 +295,8 @@ void bp_clear_depth(u8, u32 value) noexcept { g_gxState.clearDepth = reg_get(val
 void bp_efb_copy(u8, u32 value) noexcept {
   const bool clear = reg_get(value, 1, 11) != 0;
   if (reg_get(value, 1, 14) != 0) {
+    g_gxState.frameScene = hdr_frame_scene(g_gxState.frameScene);
+    ++g_gxState.dispCopyCount;
     copy_disp(clear);
   } else {
     copy_tex(g_gxState.texCopyDest, clear);
@@ -783,7 +802,7 @@ void xf_mtx_index_b(u8, u32 value) noexcept {
 
 // numTexGens (0x3F)
 void xf_num_texgens(u8, u32 value) noexcept {
-  g_gxState.numTexGens = value;
+  g_gxState.numTexGens = clamp_num_texgens(value, "XF numTexGens");
   g_gxState.bpRegValid.reset(0x00);
 }
 

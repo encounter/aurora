@@ -25,7 +25,9 @@ uint32_t sDlWritePos = 0;
 namespace {
 constexpr Module Log{"aurora::gx::fifo"};
 ProcessingMode sProcessingMode = ProcessingMode::Thread;
-constexpr uint32_t kDrawBatchSize = 1;
+// Draws handed to the worker at once: waking it is a system call, too costly for every draw
+// of a heavy frame (drain() still hands over everything at frame ends and sync points)
+constexpr uint32_t kDrawBatchSize = 16;
 
 bool sFrameActive = false;
 uint32_t sPendingDraws = 0;
@@ -53,7 +55,11 @@ void process_to(uint64_t target, std::memory_order order) noexcept {
   while (processed < target) {
     ProcessResult result{};
     {
-      std::lock_guard lock{sBufferMutex};
+      // Inline/drain processing runs on the producer's thread: nothing to lock out
+      std::unique_lock lock{sBufferMutex, std::defer_lock};
+      if (sProcessingMode == ProcessingMode::Thread) {
+        lock.lock();
+      }
       AURORA_ASSERT(processed >= sStreamBase && target <= sStreamBase + detail::sBufferSize,
                     "FIFO processing range [{}, {}) is outside buffered range [{}, {})", processed, target, sStreamBase,
                     sStreamBase + detail::sBufferSize);
@@ -69,7 +75,9 @@ void process_to(uint64_t target, std::memory_order order) noexcept {
     }
     processed += result.bytesProcessed;
     sProcessed.store(processed, order);
-    sProcessed.notify_all();
+    if (sProcessingMode == ProcessingMode::Thread) {
+      sProcessed.notify_all();
+    }
   }
 }
 

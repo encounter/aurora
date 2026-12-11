@@ -19,6 +19,7 @@ struct RecordedFrame {
 void begin_recording(FramePacket& packet, size_t frameSlot);
 void prepare_recording();
 webgpu::TextureWithSampler xfb_present_source();
+webgpu::TextureWithSampler xfb_at(uint32_t address);
 void record_xfb_present(imgui::DrawData drawData, wgpu::BindGroup rmlBindGroup, bool rmlOverlay);
 RecordedFrame end_recording();
 void shutdown_recording();
@@ -105,6 +106,10 @@ Range push_storage(const T& data) {
   return push_storage(reinterpret_cast<const uint8_t*>(&data), sizeof(T));
 }
 Range push_texture_data(const uint8_t* data, uint32_t bytesPerRow, uint32_t rowsPerImage);
+// Whether the current frame's buffers can still take this much (bytes, alignment included).
+// A draw that does not fit is dropped (note_dropped_draw) instead of overflowing the buffers.
+bool frame_has_room(size_t verts, size_t indices, size_t uniforms, size_t storage) noexcept;
+void note_dropped_draw() noexcept;
 
 template <typename DrawData>
 void push_draw_command(DrawData data);
@@ -113,11 +118,13 @@ DrawData* get_last_draw_command();
 template <typename PipelineConfig>
 PipelineRef pipeline_ref(const PipelineConfig& config);
 
+// dstRect: the part of the texture the copy lands in (width 0: the whole texture, which is
+// replaced; otherwise the rest of it keeps its contents)
 void resolve_pass_into(TextureHandle texture, ClipRect rect, bool clearColor, bool clearAlpha, bool clearDepth,
                        Vec4<float> clearColorValue, float clearDepthValue, GXTexFmt resolveFormat,
-                       GXPixelFmt sourceFormat);
+                       GXPixelFmt sourceFormat, ClipRect dstRect = {});
 void copy_disp(ClipRect rect, bool clearColor, bool clearAlpha, bool clearDepth, Vec4<float> clearColorValue,
-               float clearDepthValue);
+               float clearDepthValue, int32_t dstY = 0, uint32_t xfbHeight = 0);
 void clear_rect(ClipRect rect, bool clearColor, bool clearAlpha, bool clearDepth, Vec4<float> clearColorValue,
                 float clearDepthValue);
 uint32_t align_uniform(uint32_t value);

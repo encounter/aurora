@@ -90,12 +90,31 @@ void unregister_replacements(std::span<const ReplacementRegistration> registrati
 void unregister_replacements(const ReplacementGroup& group);
 void unregister_replacements(const ReplacementKey& key);
 void clear_replacements();
+// Registrations with a priority below `floor` are ignored until it is lowered again (default
+// INT32_MIN: none), without unregistering or dropping prefetched data: e.g. texture packs (priority
+// 0) switched off for a moment by a hotkey while higher-priority replacements stay.
+void set_replacement_priority_floor(int32_t floor);
 
 ReplacementGroup load_replacement_directory(const std::filesystem::path& root, ReplacementOptions options = {});
 void reload_replacement_directory(const std::filesystem::path& root, ReplacementGroup& group,
                                   ReplacementOptions options = {});
 
 bool has_replacement(const GXTexObj* obj, const GXTlutObj* tlut = nullptr);
+
+// Prefetch (Dolphin's "Prefetch Custom Textures"): every registered file texture is read and
+// parsed into memory on the texture workers, up to budgetBytes; a texture used for the first
+// time (or again after leaving the GPU cache) then gets its full GPU texture at once, without a
+// low-resolution preview or a disk read first. Registrations made later are not prefetched.
+struct PrefetchStatus {
+  uint64_t total = 0;    // textures queued
+  uint64_t done = 0;     // loaded, failed or skipped
+  uint64_t bytes = 0;    // held in memory
+  bool budgetFull = false;
+};
+void prefetch_replacements(uint64_t budgetBytes);
+PrefetchStatus prefetch_status();
+// Frees every prefetched texture (e.g. after unregistering a pack).
+void clear_prefetched_replacements();
 
 } // namespace aurora::texture
 

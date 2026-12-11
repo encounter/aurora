@@ -65,7 +65,7 @@ constexpr u32 MaxIndTexMtxs = 3;
 constexpr u32 MaxVtxFmt = GX_MAX_VTXFMT;
 constexpr u32 MaxPnMtx = (GX_PNMTX9 / 3) + 1;
 constexpr u32 MaxIndexAttr = 12; // VA_POS -> VA_TEX7
-constexpr u32 MaxUniformSize = 3840;
+constexpr u32 MaxUniformSize = 4096; // the ubershader's block is 3904 bytes (uber.cpp)
 constexpr u32 XfRegCount = 0x58; // 0x1000-0x1057
 
 enum DirtyFlag : u8 {
@@ -329,6 +329,7 @@ struct GXState {
     u32 width = 0;
     u32 height = 0;
     GXPixelFmt pixelFormat = GX_PF_RGB8_Z24;
+    uint64_t frame = 0; // texture::frame_count() when the whole texture was last copied
 
     operator bool() const noexcept { return handle.operator bool(); }
   };
@@ -380,6 +381,58 @@ struct GXState {
   std::array<IndStage, MaxIndStages> indStages;
   std::array<IndTexMtxInfo, MaxIndTexMtxs> indTexMtxs;
   std::array<AttrArray, MaxVtxAttr> arrays;
+  // zfreeze (GenMode bit 19): primitives take their depth from the plane of the last triangle
+  // drawn without it, in render target pixels: depth = dzdx * x + dzdy * y + z0 (as written to
+  // the depth buffer, i.e. reversed if UseReversedZ). zFreezePlaneGen counts plane updates.
+  // Widescreen: horizontal scale applied to the projection's x row for the current draw
+  // (1 / widening factor for perspective and small 2D draws, 1 for full-width 2D draws).
+  float projXScale = 1.f;
+  float projYScale = 1.f;
+  float projXOffsetScale = 1.f; // perspective x offset (row 0, z column) only, on top of projXScale
+  float projXAdd = 0.f;         // NDC shift (HUD anchored to a screen edge), after the scales
+  float projYAdd = 0.f;         // NDC shift in y (screen-position sprites), after the scales
+  // Widescreen HUD: 2D pieces clearly on one side move to that edge (AuroraSetHudAnchoring).
+  bool hudAnchoring = false;
+  // A window of the HUD open at one side (AuroraSetHudWindowSide): -1 left, 1 right, 0 none.
+  int hudWindowSide = 0;
+  // That window still opening, drawn with the usual HUD (AuroraSetHudWindowOpening).
+  bool hudWindowOpening = false;
+  // A first-person aiming view (AuroraSetHudAimView): pieces that move keep their place.
+  bool hudAimView = false;
+  // Letterbox bars left out (AuroraSetNoLetterbox).
+  bool noLetterbox = false;
+  int letterboxMode = 0;  // AuroraSetLetterboxMode (noLetterbox: mode 1)
+  u32 dispCopyCount = 0;           // display copies so far: frame boundaries for the HUD's bookkeeping
+  bool frameScene = true;          // the last frame copied for display drew the 3D scene (HDR: its highlights expand)
+  bool scissorChanged = false;     // the game set a scissor since the last draw's widescreen scales
+  bool hudScissorAdjusted = false; // the render scissor follows a 2D draw kept at its 4:3 shape
+  // GX_AURORA_SET_SCREEN_SPACE_2D: orthographic draws in the target's own screen space
+  bool screenSpace2D = false;
+  // GX_AURORA_SET_SCREEN_SPACE_2D 2: orthographic draws kept at their 4:3 shape, centered, never
+  // moved to an edge (a sniper scope's mask: round, its black outside reaching past the screen)
+  bool screenSpaceKept = false;
+  // GX_AURORA_SET_FILL_SCREEN: draws stretched out to the target's edges, and the NDC shift
+  // their projection carries
+  bool fillScreen = false;
+  float fillShiftX = 0.f, fillShiftY = 0.f;
+  // AuroraSetWidenedAspects: perspective aspects the game already widened for the target
+  std::array<float, 8> widenedAspects{};
+  u32 widenedAspectCount = 0;
+  // Widescreen: letterboxed frames (XFB much shorter than the logical frame buffer, e.g. 304
+  // lines for cutscenes) are presented stretched to the full height, their draws compensated.
+  bool letterboxFill = false;
+  float colorCorrection = 0.f; // CRT gamma correction strength (AuroraSetColorCorrection)
+  // The VI's horizontal scaler (AuroraSetXfbScaleX): composed XFBs are presented this much wider
+  float xfbScaleX = 1.f;
+  bool zFreeze = false;
+  Vec4<float> zFreezePlane{0.f, 0.f, 0.f, 0.f};
+  u32 zFreezePlaneGen = 0;
+  // The binormal and tangent the vertex unit last held (as loaded: before the normal matrix),
+  // from the last vertex of the last draw whose format had NBT normals. Hardware uses them for
+  // vertices without binormal / tangent data (Rogue Leader's terrain emboss: a dummy triangle
+  // with them, then the terrain with normals only). nbtCacheGen counts changes.
+  std::array<Vec4<float>, 2> nbtCache{}; // binormal, tangent
+  u32 nbtCacheGen = 0;
   bool depthCompare = true;
   bool depthUpdate = true;
   bool colorUpdate = true;
@@ -405,6 +458,11 @@ struct GXState {
 
   // EFB copy state
   gfx::ClipRect texCopySrc;
+  // Source rectangles (logical) of recent texture copies: a draw into a viewport that is one of
+  // them renders a texture (shadow maps, reflections) and gets no widescreen scaling
+  // (render_to_texture_viewport, command_processor.cpp)
+  std::array<gfx::ClipRect, 8> rttRects{};
+  u32 rttRectNext = 0;
   GXTexFmt texCopyFmt;
   u32 texCopyDstWidth = 0;
   u32 texCopyDstHeight = 0;
@@ -412,6 +470,10 @@ struct GXState {
   const void* texCopyDest = nullptr;
   absl::flat_hash_map<const void*, CopyTextureRef> copyTextures;
   gfx::ClipRect dispCopySrc{0, 0, 640, 480};
+  bool repeatXfbCopy = false;
+  u32 xfbAddress = 0;     // Guest base address of the display-copy destination
+  s32 dispCopyDstY = 0; // GX_AURORA_LOAD_DISP_COPY_DST: line within the XFB
+  u32 xfbHeight = 0;    // XFB height in logical lines (0 = the copy alone)
 
   // Cache state
   bool drawsBlocking = false;
@@ -435,7 +497,27 @@ struct GXState {
   void clearVtxSizeCache() { lastVtxFmt = GX_MAX_VTXFMT; }
 };
 extern GXState g_gxState;
-struct ShaderInfo;
+
+// Widescreen: the per-draw projection scales (see widescreen_scale in command_processor.cpp)
+// applied to a projection as the vertex shader receives it.
+inline void apply_widescreen_scale(Mat4x4<float>& proj) noexcept {
+  const auto& s = g_gxState;
+  if (s.projXScale != 1.f || s.projXOffsetScale != 1.f) {
+    const float x = s.projXScale;
+    proj.m0 = proj.m0 * Vec4{x, x, x * s.projXOffsetScale, x};
+  }
+  if (s.projXAdd != 0.f) {
+    // x_ndc += add: x_clip += add * w
+    proj.m0 = proj.m0 + proj.m3 * Vec4{s.projXAdd, s.projXAdd, s.projXAdd, s.projXAdd};
+  }
+  if (s.projYScale != 1.f) {
+    const float y = s.projYScale;
+    proj.m1 = proj.m1 * Vec4{y, y, y, y};
+  }
+  if (s.projYAdd != 0.f) {
+    proj.m1 = proj.m1 + proj.m3 * Vec4{s.projYAdd, s.projYAdd, s.projYAdd, s.projYAdd};
+  }
+}struct ShaderInfo;
 
 void initialize() noexcept;
 void shutdown() noexcept;
@@ -447,6 +529,7 @@ void evict_copy_texture(const void* dest) noexcept;
 void evict_texture_object(u32 texObjId) noexcept;
 void evict_tlut_object(u32 tlutObjId) noexcept;
 Vec2<uint32_t> logical_fb_size() noexcept;
+bool is_radar_camera_rect(float left, float top, float width, float height) noexcept;
 gfx::Viewport map_logical_viewport(const gfx::Viewport& logicalViewport) noexcept;
 gfx::ClipRect map_logical_scissor(const gfx::ClipRect& logicalScissor) noexcept;
 void set_logical_viewport(const gfx::Viewport& viewport) noexcept;
@@ -504,7 +587,8 @@ struct ShaderConfig {
   u8 vtxStride = 0;
   u8 lineMode : 2 = 0; // 1 = GX_LINES, 2 = GX_LINESTRIP, 3 = GX_POINTS
   u8 fogRangeEnabled : 1 = false;
-  u8 pad1 : 5 = 0;
+  u8 zFreeze : 1 = false; // depth from the zfreeze reference plane (GenMode bit 19)
+  u8 pad1 : 4 = 0;
   u8 pad2 = 0;
   std::array<AttrConfig, MaxVtxAttr> attrs;
   std::array<TevSwap, MaxTevSwap> tevSwapTable;
@@ -543,11 +627,19 @@ struct ShaderInfo {
   bool usesFog : 1 = false;
   bool lightingEnabled : 1 = false;
   u8 lineMode : 2 = 0;
+  bool zFreeze : 1 = false;
+  bool nbtCache : 1 = false; // binormal / tangent read without NBT data: GXState::nbtCache (uniform)
 };
 struct BindGroupRanges {
   std::array<gfx::Range, MaxIndexAttr> vaRanges{};
 };
 void populate_pipeline_config(PipelineConfig& config, GXPrimitive primitive, GXVtxFmt fmt) noexcept;
+// Clears state the shader does not read (konst selectors of stages without a KONST input), so
+// equal shaders share one pipeline; also applied to configs loaded from the pipeline cache.
+void normalize_pipeline_config(PipelineConfig& config) noexcept;
+// False for configs no draw can produce (rows a since-fixed bug stored in the pipeline cache:
+// e.g. a texgen count past 8 wrote texture sizes into alphaCompare, which aborts shader builds).
+bool pipeline_config_valid(const PipelineConfig& config) noexcept;
 wgpu::RenderPipeline build_pipeline(const PipelineConfig& config, const gfx::RenderTargetLayout& layout,
                                     const PipelineOptions& options, ArrayRef<wgpu::VertexBufferLayout> vtxBuffers,
                                     wgpu::ShaderModule shader, const char* label) noexcept;
@@ -561,4 +653,8 @@ u8 comp_type_size(GXAttr attr, GXCompType type) noexcept;
 u8 comp_cnt_count(GXAttr attr, GXCompCnt cnt) noexcept;
 
 constexpr bool efb_has_alpha(GXPixelFmt format) noexcept { return format == GX_PF_RGBA6_Z24; }
+// HDR (AuroraSetHdr): each draw counted (command_processor.cpp); at a display copy, whether that
+// frame drew the 3D scene (previous: kept for a copy with nothing drawn, the same picture again)
+void note_hdr_draw(bool perspective) noexcept;
+bool hdr_frame_scene(bool previous) noexcept;
 } // namespace aurora::gx

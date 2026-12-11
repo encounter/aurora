@@ -95,12 +95,15 @@ struct RenderPass {
   GXTexFmt resolveFormat = GX_TF_RGBA8;
   GXPixelFmt resolveSourceFormat = GX_PF_RGBA6_Z24;
   ClipRect resolveRect;
+  ClipRect resolveDstRect{}; // part of resolveTarget written (width 0: all of it, cleared first)
   Range resolveUniformRange;
   wgpu::Texture snapshotColorDst;
   wgpu::TextureView snapshotDepthDst;
   wgpu::Texture snapshotNormalDst;
+  wgpu::Texture xfbSrc; // optional source for a repeated display copy
   wgpu::Texture xfbDst;
   ClipRect xfbRect;
+  uint32_t xfbDstY = 0; // line within a composed XFB
   float clearDepthValue = 1.f;
   wgpu::LoadOp depthLoadOp = wgpu::LoadOp::Undefined;
   wgpu::StoreOp depthStoreOp = wgpu::StoreOp::Store;

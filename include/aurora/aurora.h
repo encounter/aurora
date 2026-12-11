@@ -99,6 +99,8 @@ typedef enum {
   AURORA_SURFACE_ANDROID,
   /// No window or surface; EFB renders offscreen
   AURORA_SURFACE_HEADLESS,
+  /// The PS5's display through VK_KHR_display (Dawn's PS5 surface source); width/height are the mode
+  AURORA_SURFACE_PS5_DISPLAY_PLANE,
 } AuroraSurfaceType;
 
 typedef struct {
@@ -128,6 +130,9 @@ typedef struct {
     struct {
       void* window; // ANativeWindow*
     } android;
+    struct {
+      uint32_t refreshMilliHz; // 59940, 119880; 0 = any
+    } ps5;
   };
 } AuroraSurfaceDesc;
 

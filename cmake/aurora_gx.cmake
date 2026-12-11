@@ -31,6 +31,7 @@ add_library(aurora_gx STATIC
         lib/gx/readback.cpp
         lib/gx/shader.cpp
         lib/gx/shader_info.cpp
+        lib/gx/uber.cpp
         lib/dolphin/gx/GXBump.cpp
         lib/dolphin/gx/GXCull.cpp
         lib/dolphin/gx/GXCpu2Efb.cpp
@@ -56,9 +57,11 @@ add_library(aurora_gx STATIC
 add_library(aurora::gx ALIAS aurora_gx)
 set_target_properties(aurora_gx PROPERTIES FOLDER "aurora")
 
-target_link_libraries(aurora_gx PUBLIC aurora::core dawn::webgpu_dawn xxHash::xxhash)
+target_link_libraries(aurora_gx PUBLIC aurora::core ${AURORA_WEBGPU_TARGET} xxHash::xxhash)
 target_link_libraries(aurora_gx PRIVATE absl::btree absl::flat_hash_map sqlite3 Tracy::TracyClient PNG::PNG)
-target_compile_definitions(aurora_gx PRIVATE WEBGPU_DAWN)
+if (AURORA_WEBGPU_DAWN)
+    target_compile_definitions(aurora_gx PRIVATE WEBGPU_DAWN)
+endif ()
 
 if (AURORA_ENABLE_RMLUI)
     target_sources(aurora_gx PRIVATE

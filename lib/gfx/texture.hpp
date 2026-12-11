@@ -1,6 +1,7 @@
 #pragma once
 #include <dolphin/gx.h>
 
+#include <atomic>
 #include <utility>
 
 #include "types.hpp"
@@ -131,6 +132,9 @@ struct GXTlutObj_ {
 static_assert(sizeof(GXTlutObj_) <= sizeof(GXTlutObj), "GXTlutObj too small!");
 
 namespace aurora::gfx {
+// AuroraSetForcedAnisotropy: at least this much anisotropy for mipmapped, filtered textures (1: off)
+inline std::atomic<uint16_t> g_forcedAnisotropy{1};
+
 struct TextureBind {
   TextureHandle ref;
   GXTexObj_ texObj;

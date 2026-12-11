@@ -38,6 +38,7 @@ using namespace detail;
 
 namespace {
 constexpr Module Log{"aurora::gfx"};
+uint32_t g_droppedDraws = 0;  // draws that did not fit this frame's buffers (frame_has_room)
 
 struct FrameRecorder {
   FramePacket* packet = nullptr;
@@ -285,6 +286,13 @@ void seal_pass(FramePacket& frame, uint32_t passIndex) {
 }
 
 Range push(ByteBuffer& target, const uint8_t* data, size_t length, size_t alignment) {
+  // The frame's buffers are fixed-size mapped ranges: say which one ran out, not just abort
+  if (!target.owned() && target.size() + length + alignment > target.capacity()) {
+    auto& f = current_frame_packet();
+    Log.fatal("frame buffer overflow pushing {} bytes: verts {}/{} indices {}/{} uniforms {}/{} storage {}/{}", length,
+              f.verts.size(), f.verts.capacity(), f.indices.size(), f.indices.capacity(), f.uniforms.size(),
+              f.uniforms.capacity(), f.storage.size(), f.storage.capacity());
+  }
   if (alignment != 0) {
     const size_t begin = target.size();
     const size_t alignedBegin = AURORA_ALIGN(begin, alignment);
@@ -577,9 +585,21 @@ struct PresentPool {
 };
 std::array<PresentPool, FrameSlotCount> g_presentPools;
 
-webgpu::TextureWithSampler g_xfb;
+webgpu::TextureWithSampler g_xfb, g_otherXfb;
+uint32_t g_xfbAddress = 0, g_otherXfbAddress = 0;
+ClipRect g_lastXfbRect{};
+uint32_t g_lastXfbLine = 0;
 
 const webgpu::TextureWithSampler& acquire_xfb(uint32_t width, uint32_t height, wgpu::TextureFormat format) {
+  const auto address = gx::g_gxState.xfbAddress;
+  if (address != g_xfbAddress) {
+    std::swap(g_xfb, g_otherXfb);
+    std::swap(g_xfbAddress, g_otherXfbAddress);
+    if (address != g_xfbAddress) {
+      g_xfb = {};
+      g_xfbAddress = address;
+    }
+  }
   if (!g_xfb.texture || g_xfb.size.width != width || g_xfb.size.height != height || g_xfb.format != format) {
     const wgpu::Extent3D size{width, height, 1};
     const wgpu::TextureDescriptor desc{
@@ -604,10 +624,17 @@ const webgpu::TextureWithSampler& acquire_xfb(uint32_t width, uint32_t height, w
 }
 
 present::Request record_present(present::TargetSnapshot target, webgpu::TextureWithSampler source,
-                                bool resample = true) {
+                                bool resample = true, float contentScaleY = 1.f, float contentScaleX = 1.f,
+                                float colorCorrection = 0.f) {
   auto& frame = current_frame_packet();
+  // contentScaleY: present the source this much taller than its pixels (letterbox fill);
+  // contentScaleX: this much wider (the VI's horizontal scaler)
+  const auto contentHeight =
+      std::max(1u, static_cast<uint32_t>(std::lround(static_cast<double>(source.size.height) * contentScaleY)));
+  const auto contentWidth =
+      std::max(1u, static_cast<uint32_t>(std::lround(static_cast<double>(source.size.width) * contentScaleX)));
   const auto viewport = webgpu::calculate_present_viewport(target.size.native_fb_width, target.size.native_fb_height,
-                                                           source.size.width, source.size.height);
+                                                           contentWidth, contentHeight);
   if (!resample) {
     return {
         .target = std::move(target),
@@ -634,7 +661,9 @@ present::Request record_present(present::TargetSnapshot target, webgpu::TextureW
     source.sampler = destination.sampler;
   }
 
-  const auto uniform = push_uniform(webgpu::resample_uniform(width, height));
+  auto params = webgpu::resample_uniform(width, height);
+  params.colorCorrection = colorCorrection;
+  const auto uniform = push_uniform(params);
   const auto taskIndex = static_cast<uint32_t>(frame.resampleTasks.size());
   frame.resampleTasks.push_back({
       .source = std::move(source),
@@ -692,6 +721,12 @@ webgpu::TextureWithSampler xfb_present_source() {
   return g_xfb.view ? g_xfb : current_frame_packet().efb.present_source();
 }
 
+webgpu::TextureWithSampler xfb_at(uint32_t address) {
+  if (address == g_xfbAddress) return g_xfb;
+  if (address == g_otherXfbAddress) return g_otherXfb;
+  return {};
+}
+
 void record_xfb_present(imgui::DrawData drawData, wgpu::BindGroup rmlBindGroup, bool rmlOverlay) {
   auto& frame = current_frame_packet();
   const auto& efb = frame.efb;
@@ -700,8 +735,26 @@ void record_xfb_present(imgui::DrawData drawData, wgpu::BindGroup rmlBindGroup, 
   }
 
   const bool resample = !rmlBindGroup || rmlOverlay;
-  auto request = record_present(efb.xfb, xfb_present_source(), resample);
+  // Letterbox fill (AuroraSetLetterboxFill, widescreen): a composed XFB shorter than the logical
+  // frame buffer is presented at the frame buffer's full height. Clearly letterboxed ones
+  // (cinematics) also get a taller framing (letterbox_factor); slightly short ones (e.g. 450
+  // of 480 lines, drawn with a 4:3 projection all the same) are just stretched, which also
+  // gives them their intended proportions.
+  float scaleY = 1.f;
+  const auto& gxs = gx::g_gxState;
+  if (gxs.letterboxFill && g_xfb.view && gxs.xfbHeight != 0) {
+    const float logicalHeight = static_cast<float>(gx::logical_fb_size().y);
+    const float lines = static_cast<float>(gxs.xfbHeight);
+    if (lines < logicalHeight) {
+      scaleY = logicalHeight / lines;
+    }
+  }
+  // The VI's horizontal scaler stretches a narrower frame buffer to the display's width (a game
+  // rendering 512 pixels wide is shown 640 wide)
+  const float scaleX = g_xfb.view ? gxs.xfbScaleX : 1.f;
+  auto request = record_present(efb.xfb, xfb_present_source(), resample, scaleY, scaleX, gxs.colorCorrection);
   request.primary = true;
+  request.scene3d = gxs.frameScene;
   request.imguiDrawData = std::move(drawData);
   request.rmlBindGroup = std::move(rmlBindGroup);
   request.rmlOverlay = rmlOverlay;
@@ -721,6 +774,13 @@ RecordedFrame end_recording() {
   frame.stats.lastIndexSize = frame.indices.size();
   frame.stats.lastStorageSize = frame.storage.size();
   frame.stats.lastTextureUploadSize = frame.textureUpload.size();
+  if (g_droppedDraws != 0) {
+    Log.warn("frame buffers full: {} draws dropped (verts {}/{} indices {}/{} uniforms {}/{} storage {}/{})",
+             g_droppedDraws, frame.verts.size(), frame.verts.capacity(), frame.indices.size(),
+             frame.indices.capacity(), frame.uniforms.size(), frame.uniforms.capacity(), frame.storage.size(),
+             frame.storage.capacity());
+    g_droppedDraws = 0;
+  }
 
   for (auto& array : gx::g_gxState.arrays) {
     array.cachedRange = {};
@@ -750,6 +810,8 @@ void shutdown_recording() {
     pool = {};
   }
   g_xfb = {};
+  g_otherXfb = {};
+  g_xfbAddress = g_otherXfbAddress = 0;
   g_recorder.currentRenderPass = UINT32_MAX;
   g_offscreenCache.clear();
   g_recorder.offscreenColor = {};
@@ -1050,11 +1112,12 @@ static void resume_pass_after_copy(const RenderPass& prevPass, ClipRect rect, bo
 
 void resolve_pass_into(TextureHandle texture, ClipRect rect, bool clearColor, bool clearAlpha, bool clearDepth,
                        Vec4<float> clearColorValue, float clearDepthValue, GXTexFmt resolveFormat,
-                       GXPixelFmt sourceFormat) {
+                       GXPixelFmt sourceFormat, ClipRect dstRect) {
   // Resolve current render pass
   auto& prevPass = current_render_passes()[g_recorder.currentRenderPass];
   prevPass.resolveTarget = std::move(texture);
   prevPass.resolveRect = rect;
+  prevPass.resolveDstRect = dstRect;
   prevPass.resolveFormat = resolveFormat;
   prevPass.resolveSourceFormat = sourceFormat;
   const auto srcW = static_cast<float>(prevPass.colorAttachments[SceneColorAttachmentIndex].size.width);
@@ -1070,17 +1133,37 @@ void resolve_pass_into(TextureHandle texture, ClipRect rect, bool clearColor, bo
 }
 
 void copy_disp(ClipRect rect, bool clearColor, bool clearAlpha, bool clearDepth, Vec4<float> clearColorValue,
-               float clearDepthValue) {
+               float clearDepthValue, int32_t dstY, uint32_t xfbHeight) {
   auto& prevPass = current_render_passes()[g_recorder.currentRenderPass];
   const auto& color = prevPass.colorAttachments[SceneColorAttachmentIndex];
   const auto left = std::clamp<int32_t>(rect.x, 0, static_cast<int32_t>(color.size.width));
   const auto top = std::clamp<int32_t>(rect.y, 0, static_cast<int32_t>(color.size.height));
   const auto right = std::clamp<int32_t>(rect.x + rect.width, left, static_cast<int32_t>(color.size.width));
-  const auto bottom = std::clamp<int32_t>(rect.y + rect.height, top, static_cast<int32_t>(color.size.height));
+  auto bottom = std::clamp<int32_t>(rect.y + rect.height, top, static_cast<int32_t>(color.size.height));
+  if (xfbHeight != 0) {
+    // Composed XFB: this copy fills lines [dstY, dstY + height) of an XFB xfbHeight tall.
+    dstY = std::clamp<int32_t>(dstY, 0, static_cast<int32_t>(xfbHeight));
+    bottom = std::min<int32_t>(bottom, top + static_cast<int32_t>(xfbHeight) - dstY);
+  } else {
+    dstY = 0;
+  }
   if (right > left && bottom > top) {
-    prevPass.xfbDst =
-        acquire_xfb(static_cast<uint32_t>(right - left), static_cast<uint32_t>(bottom - top), color.format).texture;
-    prevPass.xfbRect = {.x = left, .y = top, .width = right - left, .height = bottom - top};
+    const auto height = xfbHeight != 0 ? xfbHeight : static_cast<uint32_t>(bottom - top);
+    const ClipRect src{.x = left, .y = top, .width = right - left, .height = bottom - top};
+    // Aurora clears the EFB between frames, so repeat copies use the previous XFB.
+    const bool repeat = gx::g_gxState.repeatXfbCopy && g_xfb.texture && src.x == g_lastXfbRect.x &&
+                        src.y == g_lastXfbRect.y && src.width == g_lastXfbRect.width &&
+                        src.height == g_lastXfbRect.height;
+    auto previous = repeat ? g_xfb.texture : wgpu::Texture{};
+    auto destination = acquire_xfb(static_cast<uint32_t>(src.width), height, color.format).texture;
+    if (!repeat || previous.Get() != destination.Get()) {
+      prevPass.xfbDst = std::move(destination);
+      prevPass.xfbSrc = std::move(previous);
+      prevPass.xfbRect = repeat ? ClipRect{0, static_cast<int32_t>(g_lastXfbLine), src.width, src.height} : src;
+      prevPass.xfbDstY = static_cast<uint32_t>(dstY);
+    }
+    g_lastXfbRect = src;
+    g_lastXfbLine = static_cast<uint32_t>(dstY);
   }
   enqueue_pass(current_frame_packet(), g_recorder.currentRenderPass);
   resume_pass_after_copy(prevPass, rect, clearColor, clearAlpha, clearDepth, clearColorValue, clearDepthValue);
@@ -1507,6 +1590,17 @@ Range push_storage(const uint8_t* data, size_t length) {
   }
   return push(current_frame_packet().storage, data, length, resources().limits.minStorageBufferOffsetAlignment);
 }
+
+bool frame_has_room(size_t verts, size_t indices, size_t uniforms, size_t storage) noexcept {
+  if (!g_recorder.active()) {
+    return true;
+  }
+  const auto& f = current_frame_packet();
+  const auto fits = [](const ByteBuffer& b, size_t n) { return b.owned() || b.size() + n <= b.capacity(); };
+  return fits(f.verts, verts) && fits(f.indices, indices) && fits(f.uniforms, uniforms) && fits(f.storage, storage);
+}
+
+void note_dropped_draw() noexcept { ++g_droppedDraws; }
 
 Range push_texture_data(const uint8_t* data, u32 bytesPerRow, u32 rowsPerImage) {
   // For CopyBufferToTexture, we need an alignment of 256 per row (see Dawn kTextureBytesPerRowAlignment)
