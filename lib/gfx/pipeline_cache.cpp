@@ -435,19 +435,24 @@ static void notify_pipeline_ready(bool queued, uint32_t pipelineCount) {
   g_pipelineReadyCv.notify_all();
 }
 
+// Return the frame index to store with config if new
 template <typename Config>
-static void remember_pipeline_config(ShaderType type, const Config& config, uint32_t firstFrameUsed, bool persist) {
+static std::optional<uint32_t> remember_pipeline_config(ShaderType type, const Config& config,
+                                                        uint32_t firstFrameUsed, bool persist) {
   const auto cacheKey = xxh3_hash(config, static_cast<HashType>(type));
-  bool changed = false;
+  bool inserted = false;
+  bool movedEarlier = false;
   {
     std::lock_guard lock{g_pipelineMutex};
-    auto [it, inserted] = g_knownPipelines.try_emplace(cacheKey, KnownPipeline{type, config, firstFrameUsed});
-    changed = inserted || firstFrameUsed < it->second.firstFrameUsed;
+    const auto [it, isNew] = g_knownPipelines.try_emplace(cacheKey, KnownPipeline{type, config, firstFrameUsed});
+    inserted = isNew;
+    movedEarlier = firstFrameUsed < it->second.firstFrameUsed;
     it->second.firstFrameUsed = std::min(it->second.firstFrameUsed, firstFrameUsed);
   }
-  if (persist && changed) {
+  if (persist && movedEarlier) {
     enqueue_pipeline_cache_write(make_pipeline_cache_write(type, cacheKey, config, firstFrameUsed));
   }
+  return persist && inserted ? std::optional{firstFrameUsed} : std::nullopt;
 }
 
 static PipelineRef find_pipeline_impl(PipelineRef runtimeKey, NewPipelineCallback&& cb,
@@ -525,25 +530,50 @@ static PipelineRef find_pipeline_impl(PipelineRef runtimeKey, NewPipelineCallbac
   return runtimeKey;
 }
 
+// Store config if its build returns; aborted builds are not stored to avoid poisoning the cache
+template <typename Config, typename Build>
+static NewPipelineCallback store_after_build(ShaderType type, const Config& config,
+                                             std::optional<uint32_t> storeFrame, Build build) {
+  if (!storeFrame) {
+    return build;
+  }
+  return [type, config, frame = *storeFrame, build = std::move(build)] {
+    auto pipeline = build();
+    enqueue_pipeline_cache_write(
+        make_pipeline_cache_write(type, xxh3_hash(config, static_cast<HashType>(type)), config, frame));
+    return pipeline;
+  };
+}
+
 static PipelineRef resolve_pipeline(ShaderType type, const gx::PipelineConfig& config, const RenderTargetLayout& layout,
-                                    PipelinePriority priority) {
+                                    PipelinePriority priority, std::optional<uint32_t> storeFrame = std::nullopt) {
   const auto runtimeKey = xxh3_hash(layout.key, xxh3_hash(config, static_cast<HashType>(type)));
-  return find_pipeline_impl(runtimeKey, [config, layout] { return create_pipeline(config, layout); }, priority);
+  return find_pipeline_impl(
+      runtimeKey,
+      store_after_build(type, config, storeFrame, [config, layout] { return create_pipeline(config, layout); }),
+      priority);
 }
 
 static PipelineRef resolve_pipeline(ShaderType type, const clear::PipelineConfig& config,
-                                    const RenderTargetLayout& layout, PipelinePriority priority) {
+                                    const RenderTargetLayout& layout, PipelinePriority priority,
+                                    std::optional<uint32_t> storeFrame = std::nullopt) {
   const auto runtimeKey = xxh3_hash(layout.key, xxh3_hash(config, static_cast<HashType>(type)));
-  return find_pipeline_impl(
-      runtimeKey, [config, layout] { return CompiledPipeline{.main = create_pipeline(config, layout)}; }, priority);
+  return find_pipeline_impl(runtimeKey,
+                            store_after_build(type, config, storeFrame,
+                                              [config, layout] {
+                                                return CompiledPipeline{.main = create_pipeline(config, layout)};
+                                              }),
+                            priority);
 }
 
 #ifdef AURORA_ENABLE_RMLUI
 static PipelineRef resolve_pipeline(ShaderType type, const rmlui::PipelineConfig& config, const RenderTargetLayout&,
-                                    PipelinePriority priority) {
+                                    PipelinePriority priority, std::optional<uint32_t> storeFrame = std::nullopt) {
   return find_pipeline_impl(
       xxh3_hash(config, static_cast<HashType>(type)),
-      [config] { return CompiledPipeline{.main = rmlui::create_pipeline(config)}; }, priority);
+      store_after_build(type, config, storeFrame,
+                        [config] { return CompiledPipeline{.main = rmlui::create_pipeline(config)}; }),
+      priority);
 }
 #endif
 
@@ -1088,21 +1118,21 @@ static void stop_pipeline_cache_writer() {
 }
 
 PipelineRef find_pipeline(const clear::PipelineConfig& config, const RenderTargetLayout& layout, bool blocking) {
-  remember_pipeline_config(ShaderType::Clear, config, current_frame(), true);
+  const auto storeFrame = remember_pipeline_config(ShaderType::Clear, config, current_frame(), true);
   return resolve_pipeline(ShaderType::Clear, config, layout,
-                          blocking ? PipelinePriority::Blocking : PipelinePriority::Normal);
+                          blocking ? PipelinePriority::Blocking : PipelinePriority::Normal, storeFrame);
 }
 
 PipelineRef find_pipeline(const gx::PipelineConfig& config, const RenderTargetLayout& layout, bool blocking) {
-  remember_pipeline_config(ShaderType::GX, config, current_frame(), true);
+  const auto storeFrame = remember_pipeline_config(ShaderType::GX, config, current_frame(), true);
   return resolve_pipeline(ShaderType::GX, config, layout,
-                          blocking ? PipelinePriority::Blocking : PipelinePriority::Normal);
+                          blocking ? PipelinePriority::Blocking : PipelinePriority::Normal, storeFrame);
 }
 
 #ifdef AURORA_ENABLE_RMLUI
 PipelineRef find_pipeline(const rmlui::PipelineConfig& config) {
-  remember_pipeline_config(ShaderType::Rml, config, 0, true);
-  return resolve_pipeline(ShaderType::Rml, config, {}, PipelinePriority::Blocking);
+  const auto storeFrame = remember_pipeline_config(ShaderType::Rml, config, 0, true);
+  return resolve_pipeline(ShaderType::Rml, config, {}, PipelinePriority::Blocking, storeFrame);
 }
 #endif
 
