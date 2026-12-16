@@ -604,7 +604,7 @@ const webgpu::TextureWithSampler& acquire_xfb(uint32_t width, uint32_t height, w
 }
 
 present::Request record_present(present::TargetSnapshot target, webgpu::TextureWithSampler source,
-                                bool resample = true) {
+                                bool resample = true, webgpu::XfbTransfer transfer = {}) {
   auto& frame = current_frame_packet();
   const auto viewport = webgpu::calculate_present_viewport(target.size.native_fb_width, target.size.native_fb_height,
                                                            source.size.width, source.size.height);
@@ -634,7 +634,7 @@ present::Request record_present(present::TargetSnapshot target, webgpu::TextureW
     source.sampler = destination.sampler;
   }
 
-  const auto uniform = push_uniform(webgpu::resample_uniform(width, height));
+  const auto uniform = push_uniform(webgpu::resample_uniform(width, height, transfer));
   const auto taskIndex = static_cast<uint32_t>(frame.resampleTasks.size());
   frame.resampleTasks.push_back({
       .source = std::move(source),
@@ -688,6 +688,8 @@ void begin_recording(FramePacket& packet, size_t frameSlot) {
   push_command(CommandType::SetScissor, Command::Data{.setScissor = g_recorder.cachedScissor});
 }
 
+webgpu::XfbTransfer xfb_transfer() noexcept { return gx::g_gxState.xfbTransfer; }
+
 webgpu::TextureWithSampler xfb_present_source() {
   return g_xfb.view ? g_xfb : current_frame_packet().efb.present_source();
 }
@@ -700,7 +702,7 @@ void record_xfb_present(imgui::DrawData drawData, wgpu::BindGroup rmlBindGroup, 
   }
 
   const bool resample = !rmlBindGroup || rmlOverlay;
-  auto request = record_present(efb.xfb, xfb_present_source(), resample);
+  auto request = record_present(efb.xfb, xfb_present_source(), resample, xfb_transfer());
   request.primary = true;
   request.imguiDrawData = std::move(drawData);
   request.rmlBindGroup = std::move(rmlBindGroup);

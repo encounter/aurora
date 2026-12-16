@@ -3671,6 +3671,60 @@ TEST_F(GXFifoTest, TexCopyDst_ConsumesMipmapFlag) {
 }
 
 // ============================================================================
+// GXCopyDisp (BP 0x52-0x54) - Display filter and gamma
+// ============================================================================
+
+TEST_F(GXFifoTest, DisplayCopyDefaultAndSixBitWeights) {
+  GXCopyDisp(nullptr, GX_FALSE);
+  decode_fifo(capture_fifo());
+  EXPECT_EQ(g_gxState.xfbTransfer.filterSum, 64u);
+  EXPECT_FLOAT_EQ(g_gxState.xfbTransfer.gamma, 1.f);
+
+  const u8 weights[7] = {65, 2, 3, 4, 5, 6, 71};
+  GXSetCopyFilter(GX_FALSE, nullptr, GX_TRUE, weights);
+  GXCopyDisp(nullptr, GX_FALSE);
+  decode_fifo(capture_fifo());
+  EXPECT_EQ(g_gxState.bpRegCache[0x53], 0x53103081u);
+  EXPECT_EQ(g_gxState.bpRegCache[0x54], 0x54007185u);
+  EXPECT_EQ(g_gxState.xfbTransfer.filterSum, 28u);
+}
+
+TEST_F(GXFifoTest, DisplayCopyLatchesFilterAndGamma) {
+  const u8 dim[7] = {5, 5, 6, 7, 6, 5, 5};
+  GXSetCopyFilter(GX_FALSE, nullptr, GX_TRUE, dim);
+  GXSetDispCopyGamma(GX_GM_1_7);
+  GXCopyDisp(nullptr, GX_FALSE);
+  GXSetCopyFilter(GX_FALSE, nullptr, GX_FALSE, nullptr);
+  GXSetDispCopyGamma(GX_GM_2_2);
+  auto bytes = capture_fifo();
+  reset_gx_state();
+  decode_fifo(bytes);
+  EXPECT_EQ(g_gxState.xfbTransfer.filterSum, 39u);
+  EXPECT_FLOAT_EQ(g_gxState.xfbTransfer.gamma, 1.7f);
+
+  GXCopyDisp(nullptr, GX_TRUE);
+  decode_fifo(capture_fifo());
+  EXPECT_EQ(g_gxState.xfbTransfer.filterSum, 64u);
+  EXPECT_FLOAT_EQ(g_gxState.xfbTransfer.gamma, 2.2f);
+}
+
+TEST_F(GXFifoTest, DisplayCopyBlackAndBright) {
+  const u8 black[7] = {};
+  GXSetDispCopyGamma(GX_GM_1_0);
+  GXSetCopyFilter(GX_FALSE, nullptr, GX_TRUE, black);
+  GXCopyDisp(nullptr, GX_FALSE);
+  decode_fifo(capture_fifo());
+  EXPECT_EQ(g_gxState.xfbTransfer.filterSum, 0u);
+  EXPECT_FLOAT_EQ(g_gxState.xfbTransfer.gamma, 1.f);
+
+  const u8 bright[7] = {11, 11, 13, 16, 13, 11, 11};
+  GXSetCopyFilter(GX_FALSE, nullptr, GX_TRUE, bright);
+  GXCopyDisp(nullptr, GX_FALSE);
+  decode_fifo(capture_fifo());
+  EXPECT_EQ(g_gxState.xfbTransfer.filterSum, 86u);
+}
+
+// ============================================================================
 // GXSetCopyClear (BP 0x4F-0x51) - Clear color and depth
 // ============================================================================
 

@@ -225,12 +225,27 @@ void GXSetCopyClear(GXColor color, u32 depth) {
   __gx->bpSent = 1;
 }
 
-void GXSetCopyFilter(GXBool aa, const u8 sample_pattern[12][2], GXBool vf, const u8 vfilter[7]) {}
+void GXSetCopyFilter(GXBool aa, const u8 sample_pattern[12][2], GXBool vf, const u8 vfilter[7]) {
+  // The AA sample locations are independent of the vertical copy filter.
+  static constexpr u8 unfiltered[7] = {0, 0, 21, 22, 21, 0, 0};
+  const auto* weights = vf ? vfilter : unfiltered;
+  u32 low = 0x53000000;
+  u32 high = 0x54000000;
+  for (u32 i = 0; i < 4; ++i) {
+    low |= (weights[i] & 0x3fu) << (6 * i);
+  }
+  for (u32 i = 0; i < 3; ++i) {
+    high |= (weights[i + 4] & 0x3fu) << (6 * i);
+  }
+  GX_WRITE_RAS_REG(low);
+  GX_WRITE_RAS_REG(high);
+  __gx->bpSent = 1;
+}
 
-void GXSetDispCopyGamma(GXGamma gamma) {}
+void GXSetDispCopyGamma(GXGamma gamma) { SET_REG_FIELD(0, __gx->cpDisp, 2, 7, gamma); }
 
 void GXCopyDisp(void* dest, GXBool clear) {
-  u32 reg = 0;
+  u32 reg = __gx->cpDisp;
   SET_REG_FIELD(0, reg, 1, 11, clear != GX_FALSE);
   SET_REG_FIELD(0, reg, 1, 14, 1);
   SET_REG_FIELD(0, reg, 8, 24, 0x52);
