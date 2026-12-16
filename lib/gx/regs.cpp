@@ -278,6 +278,17 @@ void bp_clear_depth(u8, u32 value) noexcept { g_gxState.clearDepth = reg_get(val
 void bp_efb_copy(u8, u32 value) noexcept {
   const bool clear = reg_get(value, 1, 11) != 0;
   if (reg_get(value, 1, 14) != 0) {
+    // Latch at the trigger, before the game restores its normal filter. Even
+    // when presenting the EFB directly, the copy controls its display gain.
+    static constexpr float gamma[] = {1.f, 1.7f, 2.2f, 2.2f};
+    auto& transfer = g_gxState.xfbTransfer;
+    transfer.gamma = gamma[reg_get(value, 2, 7)];
+    if (g_gxState.bpRegValid.test(0x53) || g_gxState.bpRegValid.test(0x54)) {
+      transfer.filterSum = 0;
+      for (u32 i = 0; i < 7; ++i) {
+        transfer.filterSum += reg_get(g_gxState.bpRegCache[0x53 + i / 4], 6, 6 * (i % 4));
+      }
+    }
     copy_disp(clear);
   } else {
     copy_tex(g_gxState.texCopyDest, clear);
@@ -547,6 +558,8 @@ constexpr auto kBpRegs = [] {
   regs[0x50] = {bp_clear_bg};
   regs[0x51] = {bp_clear_depth};
   regs[0x52] = {bp_efb_copy, 0, /* alwaysHandle */ true};
+  regs[0x53] = {}; // Vertical filter weights 0-3, consumed by bp_efb_copy
+  regs[0x54] = {}; // Vertical filter weights 4-6
   regs[0x59] = {bp_scissor};
   regs[0x64] = {}; // TLUT load address; bp_tlut_load reads from shadow
   regs[0x65] = {bp_tlut_load, DirtyTextures, /* alwaysHandle */ true};

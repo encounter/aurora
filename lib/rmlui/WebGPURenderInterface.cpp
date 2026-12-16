@@ -867,11 +867,8 @@ void WebGPURenderInterface::EnsureFrameRenderingStarted() {
   }
 
   const auto seedBindGroup = texture_bind_group_ref(m_frameSeedView);
-  const auto seedUniformRange = gfx::push_uniform(SeedResampleUniformBlock{
-      .samplerMode = sampler_mode(),
-      .frameWidth = static_cast<float>(m_frameSize.width),
-      .frameHeight = static_cast<float>(m_frameSize.height),
-  });
+  const auto seedUniformRange = gfx::push_uniform(
+      webgpu::resample_uniform(m_frameSize.width, m_frameSize.height, gfx::detail::xfb_transfer()));
 
   if (m_layers[0].multisampleView) {
     BeginLayerPass(0, wgpu::LoadOp::Clear, "RmlUi base layer seed pass", true);

@@ -126,6 +126,7 @@ struct __GXData_struct {
   u32 cmode1;       // destination alpha register
   u32 zmode;        // Z-buffer mode register
   u32 peCtrl;       // pixel engine control
+  u32 cpDisp;       // display copy trigger register
   u32 cpTex;        // copy texture trigger register
   GXAlphaReadMode alphaRead; // PE alpha read mode
 

@@ -28,7 +28,7 @@ constexpr uint32_t DynamicGroup2 = 1u << 2u;
 constexpr uint64_t CommonUniformBindingSize = AURORA_ALIGN(sizeof(UniformBlock), 16);
 constexpr uint64_t ExtraUniformBindingSize =
     AURORA_ALIGN(std::max({sizeof(BlurUniformBlock), sizeof(DropShadowUniformBlock), sizeof(SimpleFilterUniformBlock),
-                           sizeof(GradientUniformBlock), sizeof(SeedResampleUniformBlock), sizeof(GlassUniformBlock),
+                           sizeof(GradientUniformBlock), sizeof(webgpu::ResampleUniformBlock), sizeof(GlassUniformBlock),
                            sizeof(ImageEffectsUniformBlock)}),
                  16);
 
@@ -341,7 +341,8 @@ struct SeedUniforms {
     sampler_mode: u32,
     frame_width: f32,
     frame_height: f32,
-    pad: u32,
+    inverse_gamma: f32,
+    filter_sum: u32,
 };
 
 @group(0) @binding(1) var s: sampler;
@@ -398,6 +399,15 @@ fn main(@builtin(position) position: vec4<f32>, @location(0) uv: vec2<f32>) -> @
     var color = textureSample(t, s, uv);
     if (uniforms.sampler_mode == 1u) {
         color = sample_area(position);
+    }
+    // Keep the copy filter's fixed-point gain without interlaced row blur.
+    if (uniforms.filter_sum != 64u) {
+        let rgb = vec3u(clamp(color.rgb, vec3f(0.0), vec3f(1.0)) * 255.0);
+        let scaled = ((rgb * uniforms.filter_sum) >> vec3u(6u)) & vec3u(511u);
+        color = vec4f(vec3f(min(scaled, vec3u(255u))) / 255.0, 1.0);
+    }
+    if (uniforms.inverse_gamma != 1.0) {
+        color = vec4f(pow(max(color.rgb, vec3f(0.0)), vec3f(uniforms.inverse_gamma)), 1.0);
     }
     return vec4(color.rgb, 1.0);
 }
@@ -1037,16 +1047,6 @@ void render(const DrawData& data, const wgpu::RenderPassEncoder& pass) {
     pass.DrawIndexed(data.indexCount);
   } else {
     pass.Draw(data.vertexCount);
-  }
-}
-
-uint32_t sampler_mode() noexcept {
-  switch (webgpu::get_resampler()) {
-  case SAMPLER_AREA:
-    return 1;
-  case SAMPLER_BILINEAR:
-  default:
-    return 0;
   }
 }
 

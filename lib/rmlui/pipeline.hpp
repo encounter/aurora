@@ -64,13 +64,6 @@ struct PipelineConfig {
 };
 static_assert(std::has_unique_object_representations_v<PipelineConfig>);
 
-struct SeedResampleUniformBlock {
-  uint32_t samplerMode = 0;
-  float frameWidth = 0.f;
-  float frameHeight = 0.f;
-  uint32_t _pad = 0;
-};
-
 struct DrawData {
   gfx::PipelineRef pipeline = 0;
   gfx::Range vertexRange;
@@ -99,7 +92,5 @@ gfx::BindGroupRef uniform_bind_group_ref();
 
 wgpu::RenderPipeline create_pipeline(const PipelineConfig& config);
 void render(const DrawData& data, const wgpu::RenderPassEncoder& pass);
-
-uint32_t sampler_mode() noexcept;
 
 } // namespace aurora::rmlui

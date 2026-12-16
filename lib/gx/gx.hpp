@@ -411,6 +411,7 @@ struct GXState {
   bool texCopyDstWide = false;
   const void* texCopyDest = nullptr;
   absl::flat_hash_map<const void*, CopyTextureRef> copyTextures;
+  webgpu::XfbTransfer xfbTransfer;
   gfx::ClipRect dispCopySrc{0, 0, 640, 480};
 
   // Cache state

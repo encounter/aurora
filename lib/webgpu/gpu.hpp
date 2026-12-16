@@ -70,13 +70,20 @@ void set_resampler(AuroraSampler sampler) noexcept;
 AuroraSampler get_resampler() noexcept;
 Viewport calculate_present_viewport(uint32_t surface_width, uint32_t surface_height, uint32_t content_width,
                                     uint32_t content_height) noexcept;
+struct XfbTransfer {
+  uint32_t filterSum = 64;
+  float gamma = 1.f;
+};
+
 struct ResampleUniformBlock {
   uint32_t samplerMode = 0;
   float frameWidth = 0.f;
   float frameHeight = 0.f;
-  uint32_t padding = 0;
+  float inverseGamma = 1.f;
+  uint32_t filterSum = 64;
+  uint32_t padding[3]{};
 };
-ResampleUniformBlock resample_uniform(uint32_t width, uint32_t height) noexcept;
+ResampleUniformBlock resample_uniform(uint32_t width, uint32_t height, XfbTransfer transfer) noexcept;
 void resample(const wgpu::CommandEncoder& encoder, const TextureWithSampler& source,
               const TextureWithSampler& destination, const wgpu::Buffer& uniforms, uint32_t offset);
 wgpu::RenderPipeline copy_pipeline(wgpu::TextureFormat format, bool premultipliedAlpha = false);

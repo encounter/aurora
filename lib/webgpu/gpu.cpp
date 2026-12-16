@@ -90,6 +90,8 @@ struct Uniforms {
     sampler_mode: u32,
     frame_width: f32,
     frame_height: f32,
+    inverse_gamma: f32,
+    filter_sum: u32,
 };
 
 struct VertexOutput {
@@ -174,6 +176,15 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     var color = textureSample(t, s, in.uv);
     if (uniforms.sampler_mode == 1u) {
         color = sample_area(in.position);
+    }
+    // Keep the copy filter's fixed-point gain without interlaced row blur.
+    if (uniforms.filter_sum != 64u) {
+        let rgb = vec3u(clamp(color.rgb, vec3f(0.0), vec3f(1.0)) * 255.0);
+        let scaled = ((rgb * uniforms.filter_sum) >> vec3u(6u)) & vec3u(511u);
+        color = vec4f(vec3f(min(scaled, vec3u(255u))) / 255.0, 1.0);
+    }
+    if (uniforms.inverse_gamma != 1.0) {
+        color = vec4f(pow(max(color.rgb, vec3f(0.0)), vec3f(uniforms.inverse_gamma)), 1.0);
     }
     return vec4(color.rgb, 1.0);
 }
@@ -627,11 +638,13 @@ wgpu::BindGroup create_copy_bind_group(const TextureWithSampler& source) {
   return g_device.CreateBindGroup(&bindGroupDescriptor);
 }
 
-ResampleUniformBlock resample_uniform(uint32_t width, uint32_t height) noexcept {
+ResampleUniformBlock resample_uniform(uint32_t width, uint32_t height, XfbTransfer transfer) noexcept {
   return {
       .samplerMode = sampler_mode(g_Resampler.load(std::memory_order_acquire)),
       .frameWidth = static_cast<float>(width),
       .frameHeight = static_cast<float>(height),
+      .inverseGamma = 1.f / transfer.gamma,
+      .filterSum = transfer.filterSum,
   };
 }
 

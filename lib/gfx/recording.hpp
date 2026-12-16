@@ -18,6 +18,7 @@ struct RecordedFrame {
 
 void begin_recording(FramePacket& packet, size_t frameSlot);
 void prepare_recording();
+webgpu::XfbTransfer xfb_transfer() noexcept;
 webgpu::TextureWithSampler xfb_present_source();
 void record_xfb_present(imgui::DrawData drawData, wgpu::BindGroup rmlBindGroup, bool rmlOverlay);
 RecordedFrame end_recording();
