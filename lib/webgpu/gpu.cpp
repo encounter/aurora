@@ -705,6 +705,7 @@ static wgpu::BackendType to_wgpu_backend(AuroraBackend backend) {
 }
 
 bool initialize(AuroraBackend auroraBackend, bool allowCpu) {
+  cache_resume();
   if (g_config.surface.type != AURORA_SURFACE_SDL_MANAGED && g_config.surface.type != AURORA_SURFACE_HEADLESS &&
       (!g_config.surface.width || !g_config.surface.height)) {
     Log.error("External surfaces require nonzero drawable dimensions");

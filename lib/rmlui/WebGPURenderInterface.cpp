@@ -395,6 +395,15 @@ void queue_texture_upload_if_needed(ShaderTextureData& texture) {
 
 } // namespace
 
+WebGPURenderInterface::~WebGPURenderInterface() {
+  if (m_nullTexture != 0) {
+    ReleaseTexture(m_nullTexture);
+  }
+  if (m_clipResetGeometry != 0) {
+    ReleaseGeometry(m_clipResetGeometry);
+  }
+}
+
 Rml::CompiledGeometryHandle WebGPURenderInterface::CompileGeometry(Rml::Span<const Rml::Vertex> vertices,
                                                                    Rml::Span<const int> indices) {
   auto* geometryData = new ShaderGeometryData();
