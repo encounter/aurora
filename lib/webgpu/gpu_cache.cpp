@@ -335,7 +335,8 @@ void store_to_cache(void const* key, size_t keySize, void const* value, size_t v
 
   const auto keyHash = XXH128(key, keySize, 0);
   check(sqlite3_bind_blob64(store_stmt, 1, &keyHash, sizeof(keyHash), SQLITE_TRANSIENT));
-  check(sqlite3_bind_blob64(store_stmt, 2, storedValue, storedValueSize, SQLITE_TRANSIENT));
+  check(
+      sqlite3_bind_blob64(store_stmt, 2, storedValue, storedValueSize, compressed ? SQLITE_STATIC : SQLITE_TRANSIENT));
   check(sqlite3_bind_int64(store_stmt, 3, static_cast<sqlite3_int64>(valueSize)));
   check(sqlite3_bind_int(store_stmt, 4, compressed));
 
