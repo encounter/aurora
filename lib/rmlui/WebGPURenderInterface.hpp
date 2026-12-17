@@ -97,6 +97,7 @@ enum class BaseLayerContent {
 class WebGPURenderInterface : public Rml::RenderInterface {
 public:
   static constexpr wgpu::TextureFormat ClipMaskStencilFormat = wgpu::TextureFormat::Stencil8;
+  ~WebGPURenderInterface() override;
 
   enum class PipelineType {
     Normal,

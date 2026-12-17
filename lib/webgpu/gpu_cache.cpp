@@ -25,6 +25,7 @@ static sqlite3* db;
 static sqlite3_stmt* load_stmt;
 static sqlite3_stmt* store_stmt;
 static bool cache_broken;
+static bool cache_shutting_down;
 static std::mutex cache_mutex;
 static std::vector<XXH128_hash_t> cache_keys_used;
 #if defined(AURORA_CACHE_USE_ZSTD)
@@ -201,7 +202,7 @@ static bool fill_used_key_table(const std::vector<XXH128_hash_t>& usedKeys) {
 }
 
 static bool cache_init() {
-  if (cache_broken) {
+  if (cache_broken || cache_shutting_down) {
     return false;
   }
 
@@ -334,8 +335,7 @@ void store_to_cache(void const* key, size_t keySize, void const* value, size_t v
 
   const auto keyHash = XXH128(key, keySize, 0);
   check(sqlite3_bind_blob64(store_stmt, 1, &keyHash, sizeof(keyHash), SQLITE_TRANSIENT));
-  check(
-      sqlite3_bind_blob64(store_stmt, 2, storedValue, storedValueSize, compressed ? SQLITE_STATIC : SQLITE_TRANSIENT));
+  check(sqlite3_bind_blob64(store_stmt, 2, storedValue, storedValueSize, SQLITE_TRANSIENT));
   check(sqlite3_bind_int64(store_stmt, 3, static_cast<sqlite3_int64>(valueSize)));
   check(sqlite3_bind_int(store_stmt, 4, compressed));
 
@@ -417,7 +417,14 @@ void cache_prune() {
   }
 }
 
+void cache_resume() {
+  std::lock_guard lock(cache_mutex);
+  cache_shutting_down = false;
+}
+
 void cache_shutdown() {
+  std::lock_guard lock(cache_mutex);
+  cache_shutting_down = true;
 #if defined(AURORA_CACHE_USE_ZSTD)
   compress_buffer.clear();
 #endif
