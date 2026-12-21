@@ -110,6 +110,33 @@ if (NOT TARGET fmt::fmt)
   endif ()
 endif ()
 
+# Tracy has to be before RmlUI, as RmlUI has integrations that can be enabled
+# and they won't configure properly otherwise.
+if (NOT TARGET Tracy::TracyClient)
+  aurora_find_package_global(Tracy CONFIG)
+endif ()
+if (NOT TARGET Tracy::TracyClient)
+  message(STATUS "aurora: Fetching Tracy")
+
+  # Default to off, users can enable the cache variable if they want to use it.
+  set(TRACY_ENABLE OFF CACHE BOOL "Enable Tracy profiling")
+  set(TRACY_ON_DEMAND ON CACHE BOOL "On-demand profiling")
+  set(TRACY_STATIC ON CACHE BOOL "Whether to build Tracy as a static library" FORCE)
+
+  FetchContent_Declare(
+          tracy
+          URL https://github.com/wolfpld/tracy/archive/refs/tags/v0.14.1.zip
+          URL_HASH SHA256=908f3a2917fa86a247abfcf85dcf04bad1db6986a4d40f94b70512f3e9e98d5b
+          DOWNLOAD_EXTRACT_TIMESTAMP FALSE
+          EXCLUDE_FROM_ALL
+  )
+  FetchContent_MakeAvailable(tracy)
+
+  if (NOT TARGET TracyClient)
+    message(FATAL_ERROR "Failed to make TracyClient available")
+  endif ()
+endif ()
+
 if (AURORA_ENABLE_GX)
   if (NOT TARGET ZLIB::ZLIB)
     aurora_find_package_global(ZLIB QUIET)
@@ -344,30 +371,5 @@ if (AURORA_ENABLE_GX)
     target_compile_definitions(rmlui_backends PUBLIC RMLUI_SDL_VERSION_MAJOR=3)
     target_include_directories(rmlui_backends PUBLIC ${rmlui_SOURCE_DIR}/Backends)
     target_link_libraries(rmlui_backends PRIVATE rmlui ${AURORA_SDL3_TARGET})
-  endif ()
-endif ()
-
-if (NOT TARGET Tracy::TracyClient)
-  aurora_find_package_global(Tracy CONFIG)
-endif ()
-if (NOT TARGET Tracy::TracyClient)
-  message(STATUS "aurora: Fetching Tracy")
-
-  # Default to off, users can enable the cache variable if they want to use it.
-  set(TRACY_ENABLE OFF CACHE BOOL "Enable Tracy profiling")
-  set(TRACY_ON_DEMAND ON CACHE BOOL "On-demand profiling")
-  set(TRACY_STATIC ON CACHE BOOL "Whether to build Tracy as a static library" FORCE)
-
-  FetchContent_Declare(
-          tracy
-          URL https://github.com/wolfpld/tracy/archive/refs/tags/v0.14.1.zip
-          URL_HASH SHA256=908f3a2917fa86a247abfcf85dcf04bad1db6986a4d40f94b70512f3e9e98d5b
-          DOWNLOAD_EXTRACT_TIMESTAMP FALSE
-          EXCLUDE_FROM_ALL
-  )
-  FetchContent_MakeAvailable(tracy)
-
-  if (NOT TARGET TracyClient)
-    message(FATAL_ERROR "Failed to make TracyClient available")
   endif ()
 endif ()
