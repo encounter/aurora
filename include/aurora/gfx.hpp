@@ -31,6 +31,7 @@ struct PresentTargetDesc {
   wgpu::TextureFormat preferredFormat = wgpu::TextureFormat::Undefined;
   wgpu::CompositeAlphaMode preferredAlphaMode = wgpu::CompositeAlphaMode::Auto;
   bool vsync = true;
+  bool tripleBuffering = true;
 };
 
 PresentTargetId create_present_target(PresentTargetDesc&& desc);

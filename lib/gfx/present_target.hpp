@@ -38,6 +38,7 @@ TargetSnapshot snapshot(PresentTargetId id, bool primary = false);
 void submit(const Request& request);
 void shutdown();
 void set_vsync(bool enabled) noexcept;
+void set_triple_buffering(bool enabled) noexcept;
 bool bind_xfb_surface(wgpu::Surface&& surface, const AuroraSurfaceDesc& desc);
 bool replace_xfb_surface(const AuroraSurfaceDesc& desc);
 

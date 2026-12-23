@@ -43,6 +43,7 @@ struct TargetState {
   uint64_t appliedRevision = 0;
   bool dirty = true;
   bool vsync = true;
+  bool tripleBuffering = true;
   std::atomic_bool sdlManaged = false;
   std::atomic<PresentTargetStatus> status = PresentTargetStatus::Pending;
 };
@@ -197,6 +198,7 @@ PresentTargetId create_present_target(PresentTargetDesc&& desc) {
   target->size = target_size(desc.width, desc.height, desc.scale);
   target->usage = desc.usage;
   target->vsync = desc.vsync;
+  target->tripleBuffering = desc.tripleBuffering;
 
   std::lock_guard lock{g_targetsMutex};
   for (const auto& [id, existing] : g_targets) {
@@ -301,7 +303,8 @@ TargetSnapshot snapshot(PresentTargetId id, bool primary) {
     return {};
   }
 
-  const auto mode = webgpu::select_present_mode(target->presentModes, target->vsync);
+  const auto mode = webgpu::select_present_mode(
+      target->presentModes, target->vsync, target->tripleBuffering);
   return {
       .state = target,
       .id = id,
@@ -515,6 +518,19 @@ void set_vsync(bool enabled) noexcept {
   }
 }
 
+void set_triple_buffering(bool enabled) noexcept {
+  const auto target = find_target(xfb_target());
+  if (!target) {
+    return;
+  }
+
+  std::lock_guard lock{target->configMutex};
+  if (target->tripleBuffering != enabled) {
+    target->tripleBuffering = enabled;
+    ++target->revision;
+  }
+}
+
 void resize_sdl_target(PresentTargetId id, uint32_t width, uint32_t height, uint32_t nativeWidth, uint32_t nativeHeight,
                        float scale) noexcept {
   const auto target = find_target(id);
@@ -557,6 +573,7 @@ bool bind_xfb_surface(wgpu::Surface&& surface, const AuroraSurfaceDesc& desc) {
         .scale = size.scale,
         .preferredFormat = color_format(),
         .vsync = webgpu::vsync_enabled(),
+        .tripleBuffering = webgpu::triple_buffering_enabled(),
     });
     if (next == InvalidPresentTarget) {
       return false;

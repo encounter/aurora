@@ -80,8 +80,11 @@ ResampleUniformBlock resample_uniform(uint32_t width, uint32_t height) noexcept;
 void resample(const wgpu::CommandEncoder& encoder, const TextureWithSampler& source,
               const TextureWithSampler& destination, const wgpu::Buffer& uniforms, uint32_t offset);
 wgpu::RenderPipeline copy_pipeline(wgpu::TextureFormat format, bool premultipliedAlpha = false);
-wgpu::PresentMode select_present_mode(const wgpu::SurfaceCapabilities& capabilities, bool vsync) noexcept;
-wgpu::PresentMode select_present_mode(std::span<const wgpu::PresentMode> modes, bool vsync) noexcept;
+bool triple_buffering_enabled() noexcept;
+wgpu::PresentMode select_present_mode(const wgpu::SurfaceCapabilities& capabilities, bool vsync,
+                                      bool tripleBuffering) noexcept;
+wgpu::PresentMode select_present_mode(std::span<const wgpu::PresentMode> modes, bool vsync,
+                                      bool tripleBuffering) noexcept;
 void draw_clear(const wgpu::RenderPassEncoder& pass, bool clearColor, bool clearAlpha, bool clearDepth,
                 const Vec4<float>& clearColorValue, float clearDepthValue);
 
