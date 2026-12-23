@@ -146,6 +146,7 @@ typedef struct {
   uint32_t msaa;
   uint16_t maxTextureAnisotropy;
   bool vsync;
+  bool tripleBuffering;
   bool startFullscreen;
   bool allowJoystickBackgroundEvents;
   bool pauseOnFocusLost;

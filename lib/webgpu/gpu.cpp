@@ -63,6 +63,7 @@ bool g_astcTexturesSupported = false;
 bool g_textureComponentSwizzleSupported = false;
 static std::atomic_bool g_initialized = false;
 static std::atomic_bool g_vsyncEnabled = true;
+static std::atomic_bool g_tripleBufferingEnabled = true;
 
 namespace {
 
@@ -193,15 +194,22 @@ uint32_t sampler_mode(AuroraSampler sampler) noexcept {
 
 bool vsync_enabled() noexcept { return g_vsyncEnabled.load(std::memory_order_acquire); }
 
+bool triple_buffering_enabled() noexcept {
+  return g_tripleBufferingEnabled.load(std::memory_order_acquire);
+}
+
 wgpu::PresentMode select_present_mode(const wgpu::SurfaceCapabilities& capabilities) noexcept {
-  return select_present_mode(capabilities, vsync_enabled());
+  return select_present_mode(capabilities, vsync_enabled(), triple_buffering_enabled());
 }
 
-wgpu::PresentMode select_present_mode(const wgpu::SurfaceCapabilities& capabilities, bool vsync) noexcept {
-  return select_present_mode({capabilities.presentModes, capabilities.presentModeCount}, vsync);
+wgpu::PresentMode select_present_mode(const wgpu::SurfaceCapabilities& capabilities, bool vsync,
+                                      bool tripleBuffering) noexcept {
+  return select_present_mode({capabilities.presentModes, capabilities.presentModeCount}, vsync,
+                             tripleBuffering);
 }
 
-wgpu::PresentMode select_present_mode(std::span<const wgpu::PresentMode> modes, bool vsync) noexcept {
+wgpu::PresentMode select_present_mode(std::span<const wgpu::PresentMode> modes, bool vsync,
+                                      bool tripleBuffering) noexcept {
   const auto supports = [modes](const wgpu::PresentMode candidate) {
     return std::ranges::any_of(modes, [&](const wgpu::PresentMode mode) { return mode == candidate; });
   };
@@ -211,11 +219,15 @@ wgpu::PresentMode select_present_mode(std::span<const wgpu::PresentMode> modes, 
     }
   } else {
     // Dawn only disables CAMetalLayer displaySyncEnabled for Immediate on Metal
-    if (g_backendType != wgpu::BackendType::Metal && supports(wgpu::PresentMode::Mailbox)) {
+    if (tripleBuffering && g_backendType != wgpu::BackendType::Metal &&
+        supports(wgpu::PresentMode::Mailbox)) {
       return wgpu::PresentMode::Mailbox;
     }
     if (supports(wgpu::PresentMode::Immediate)) {
       return wgpu::PresentMode::Immediate;
+    }
+    if (g_backendType != wgpu::BackendType::Metal && supports(wgpu::PresentMode::Mailbox)) {
+      return wgpu::PresentMode::Mailbox;
     }
   }
   return wgpu::PresentMode::Fifo;
@@ -1018,6 +1030,7 @@ bool initialize(AuroraBackend auroraBackend, bool allowCpu) {
     }
   }
   g_vsyncEnabled.store(g_config.vsync, std::memory_order_release);
+  g_tripleBufferingEnabled.store(g_config.tripleBuffering, std::memory_order_release);
   g_graphicsConfig = {
       .depthFormat = wgpu::TextureFormat::Depth32Float,
       .msaaSamples = g_config.msaa,
@@ -1074,4 +1087,9 @@ void resize_efb(uint32_t width, uint32_t height) {
 void aurora_enable_vsync(const bool enabled) {
   aurora::webgpu::g_vsyncEnabled.store(enabled, std::memory_order_release);
   aurora::gfx::present::set_vsync(enabled);
+}
+
+void aurora_enable_triple_buffering(const bool enabled) {
+  aurora::webgpu::g_tripleBufferingEnabled.store(enabled, std::memory_order_release);
+  aurora::gfx::present::set_triple_buffering(enabled);
 }
