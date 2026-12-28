@@ -277,12 +277,14 @@ gfx::ClipRect map_logical_scissor(const gfx::ClipRect& logicalScissor) noexcept 
   const float right = static_cast<float>(logicalScissor.x + logicalScissor.width) * scaleX;
   const float bottom = static_cast<float>(logicalScissor.y + logicalScissor.height) * scaleY;
 
-  const auto mappedLeft = std::clamp(static_cast<int32_t>(std::floor(left)), 0, static_cast<int32_t>(targetWidth));
-  const auto mappedTop = std::clamp(static_cast<int32_t>(std::floor(top)), 0, static_cast<int32_t>(targetHeight));
-  const auto mappedRight =
-      std::clamp(static_cast<int32_t>(std::ceil(right)), mappedLeft, static_cast<int32_t>(targetWidth));
-  const auto mappedBottom =
-      std::clamp(static_cast<int32_t>(std::ceil(bottom)), mappedTop, static_cast<int32_t>(targetHeight));
+  // Pixels whose center is inside, as the rasterizer picks them for a quad over the same area.
+  const auto map = [](float edge, int32_t min, uint32_t size) {
+    return std::clamp(static_cast<int32_t>(std::ceil(edge - 0.5f)), min, static_cast<int32_t>(size));
+  };
+  const auto mappedLeft = map(left, 0, targetWidth);
+  const auto mappedTop = map(top, 0, targetHeight);
+  const auto mappedRight = map(right, mappedLeft, targetWidth);
+  const auto mappedBottom = map(bottom, mappedTop, targetHeight);
 
   return {
       .x = mappedLeft,

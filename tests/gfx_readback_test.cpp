@@ -12,11 +12,13 @@
 #include "gfx/resources.hpp"
 #include "gfx/texture.hpp"
 #include "gx/fifo.hpp"
+#include "gx/gx.hpp"
 #include "gx/readback.hpp"
 #include "gx/texture.hpp"
 #include "webgpu/gpu.hpp"
 
 #include <dolphin/gx.h>
+#include <dolphin/vi.h>
 
 #include "internal.hpp"
 
@@ -302,6 +304,40 @@ webgpu::TextureWithSampler create_target(wgpu::TextureFormat format, wgpu::Textu
   };
 }
 
+// Draws a rectangle of the logical framebuffer, over what is there. Skipped until its pipeline is compiled.
+void draw_rect(u16 x, u16 y, u16 width, u16 height, GXColor color) {
+  const auto [fbWidth, fbHeight] = gx::logical_fb_size();
+  const f32 projection[4][4] = {{2.f / static_cast<f32>(fbWidth), 0.f, 0.f, -1.f},
+                                {0.f, -2.f / static_cast<f32>(fbHeight), 0.f, 1.f},
+                                {0.f, 0.f, -1.f, -0.5f},
+                                {0.f, 0.f, 0.f, 1.f}};
+  const f32 view[3][4] = {{1.f, 0.f, 0.f, 0.f}, {0.f, 1.f, 0.f, 0.f}, {0.f, 0.f, 1.f, 0.f}};
+  GXSetProjection(projection, GX_ORTHOGRAPHIC);
+  GXLoadPosMtxImm(view, GX_PNMTX0);
+  GXSetCurrentMtx(GX_PNMTX0);
+  GXSetViewport(0.f, 0.f, static_cast<f32>(fbWidth), static_cast<f32>(fbHeight), 0.f, 1.f);
+  GXSetScissor(0, 0, fbWidth, fbHeight);
+  GXSetCullMode(GX_CULL_NONE);
+  GXSetZMode(GX_FALSE, GX_ALWAYS, GX_FALSE);
+  GXSetNumChans(1);
+  GXSetChanCtrl(GX_COLOR0A0, GX_FALSE, GX_SRC_REG, GX_SRC_VTX, 0, GX_DF_NONE, GX_AF_NONE);
+  GXSetNumTexGens(0);
+  GXSetNumTevStages(1);
+  GXSetTevOrder(GX_TEVSTAGE0, GX_TEXCOORD_NULL, GX_TEXMAP_NULL, GX_COLOR0A0);
+  GXSetTevOp(GX_TEVSTAGE0, GX_PASSCLR);
+  GXClearVtxDesc();
+  GXSetVtxDesc(GX_VA_POS, GX_DIRECT);
+  GXSetVtxDesc(GX_VA_CLR0, GX_DIRECT);
+  GXSetVtxAttrFmt(GX_VTXFMT0, GX_VA_POS, GX_POS_XY, GX_U16, 0);
+  GXSetVtxAttrFmt(GX_VTXFMT0, GX_VA_CLR0, GX_CLR_RGBA, GX_RGBA8, 0);
+  GXBegin(GX_QUADS, GX_VTXFMT0, 4);
+  for (const auto [right, bottom] : {std::pair{0, 0}, std::pair{1, 0}, std::pair{1, 1}, std::pair{0, 1}}) {
+    GXPosition2u16(static_cast<u16>(x + right * width), static_cast<u16>(y + bottom * height));
+    GXColor4u8(color.r, color.g, color.b, color.a);
+  }
+  GXEnd();
+}
+
 class ReadbackGpuTest : public ::testing::Test {
 protected:
   static void SetUpTestSuite() {
@@ -513,6 +549,43 @@ TEST_F(ReadbackGpuTest, CaptureObservesItsCommandStreamPosition) {
   AuroraReadbackDestroyStream(before);
   AuroraReadbackDestroyStream(after);
   AuroraReadbackDestroyStream(copies);
+}
+
+TEST_F(ReadbackGpuTest, CopyTakesThePixelsAQuadOverTheSameAreaCovers) {
+  // At this scale, logical column 2 starts at 2.67, so pixel 2 is outside the quad.
+  VISetFrameBufferScale(4.f / 3.f);
+  auto mode = GXNtsc480IntDf;
+  mode.fbWidth = 480;
+  mode.efbHeight = 360;
+  VIConfigure(&mode);
+  constexpr u16 Size = 16;
+  alignas(32) static u8 copy[Size * Size];
+  const auto stream = AuroraReadbackCreateStream();
+  std::array<u8, sizeof(copy)> texels{};
+  const auto drawn = [&] { return texels[Size * Size / 2] == 0xFF; };
+  for (uint64_t frame = 1; frame <= 100 && !drawn(); ++frame) {
+    run_frame([&] {
+      GXSetPixelFmt(GX_PF_RGB8_Z24, GX_ZC_LINEAR);
+      GXSetBlendMode(GX_BM_NONE, GX_BL_ONE, GX_BL_ZERO, GX_LO_COPY);
+      draw_rect(0, 0, mode.fbWidth, mode.efbHeight, {0, 0, 0, 0xFF});
+      draw_rect(2, 2, Size, Size, {0xFF, 0xFF, 0xFF, 0xFF});
+      GXSetTexCopySrc(2, 2, Size, Size);
+      GXSetTexCopyDst(Size, Size, GX_CTF_R8, GX_FALSE);
+      GXCopyTex(copy, GX_FALSE);
+      const AuroraReadbackCopySrc source{1, copy};
+      EXPECT_TRUE(AuroraReadbackCaptureCopies(stream, &source, 1));
+    });
+    ASSERT_TRUE(wait_published(stream, frame));
+    AuroraReadbackDest result{1, texels.data(), texels.size()};
+    ASSERT_TRUE(AuroraReadbackGet(stream, &result, 1));
+    std::this_thread::sleep_for(std::chrono::milliseconds{10});
+  }
+  for (size_t i = 0; i < texels.size(); ++i) {
+    EXPECT_EQ(texels[i], 0xFF) << "byte " << i;
+  }
+  AuroraReadbackDestroyStream(stream);
+  VIConfigure(nullptr);
+  VISetFrameBufferScale(0.f);
 }
 
 // Runs one job directly on the GPU and waits for its publication.
