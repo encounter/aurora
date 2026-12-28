@@ -104,6 +104,34 @@ wgpu::CompareFunction to_compare_function(GXCompare func) {
   }
 }
 
+// Exact for channels that are 0 or 1, an approximation in between. The other ops are 1 where source and destination are
+// both 0, which no pair of blend factors can give.
+wgpu::BlendComponent to_logic_blend(GXLogicOp op) {
+  using Factor = wgpu::BlendFactor;
+  const auto add = [](Factor src, Factor dst) {
+    return wgpu::BlendComponent{.operation = wgpu::BlendOperation::Add, .srcFactor = src, .dstFactor = dst};
+  };
+  switch (op) {
+    DEFAULT_FATAL("unsupported logic op {}", underlying(op));
+  case GX_LO_CLEAR:
+    return add(Factor::Zero, Factor::Zero);
+  case GX_LO_AND:
+    return add(Factor::Zero, Factor::Src);
+  case GX_LO_REVAND:
+    return add(Factor::OneMinusDst, Factor::Zero);
+  case GX_LO_COPY:
+    return add(Factor::One, Factor::Zero);
+  case GX_LO_INVAND:
+    return add(Factor::Zero, Factor::OneMinusSrc);
+  case GX_LO_NOOP:
+    return add(Factor::Zero, Factor::One);
+  case GX_LO_XOR:
+    return add(Factor::OneMinusDst, Factor::OneMinusSrc);
+  case GX_LO_OR:
+    return add(Factor::One, Factor::OneMinusSrc);
+  }
+}
+
 wgpu::BlendState to_blend_state(GXBlendMode mode, GXBlendFactor srcFac, GXBlendFactor dstFac, GXLogicOp op,
                                 u32 dstAlpha, bool dualSource) {
   wgpu::BlendComponent colorBlendComponent;
@@ -131,30 +159,7 @@ wgpu::BlendState to_blend_state(GXBlendMode mode, GXBlendFactor srcFac, GXBlendF
     };
     break;
   case GX_BM_LOGIC:
-    switch (op) {
-      DEFAULT_FATAL("unsupported logic op {}", underlying(op));
-    case GX_LO_CLEAR:
-      colorBlendComponent = {
-          .operation = wgpu::BlendOperation::Add,
-          .srcFactor = wgpu::BlendFactor::Zero,
-          .dstFactor = wgpu::BlendFactor::Zero,
-      };
-      break;
-    case GX_LO_COPY:
-      colorBlendComponent = {
-          .operation = wgpu::BlendOperation::Add,
-          .srcFactor = wgpu::BlendFactor::One,
-          .dstFactor = wgpu::BlendFactor::Zero,
-      };
-      break;
-    case GX_LO_NOOP:
-      colorBlendComponent = {
-          .operation = wgpu::BlendOperation::Add,
-          .srcFactor = wgpu::BlendFactor::Zero,
-          .dstFactor = wgpu::BlendFactor::One,
-      };
-      break;
-    }
+    colorBlendComponent = to_logic_blend(op);
     break;
   }
   if (dualSource) {

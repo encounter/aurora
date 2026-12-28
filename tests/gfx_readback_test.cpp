@@ -12,6 +12,7 @@
 #include "gfx/resources.hpp"
 #include "gfx/texture.hpp"
 #include "gx/fifo.hpp"
+#include "gx/gx.hpp"
 #include "gx/readback.hpp"
 #include "gx/texture.hpp"
 #include "webgpu/gpu.hpp"
@@ -300,6 +301,40 @@ webgpu::TextureWithSampler create_target(wgpu::TextureFormat format, wgpu::Textu
       .size = {width, height, 1},
       .format = format,
   };
+}
+
+// Draws a rectangle of the logical framebuffer, over what is there. Skipped until its pipeline is compiled.
+void draw_rect(u16 x, u16 y, u16 width, u16 height, GXColor color) {
+  const auto [fbWidth, fbHeight] = gx::logical_fb_size();
+  const f32 projection[4][4] = {{2.f / static_cast<f32>(fbWidth), 0.f, 0.f, -1.f},
+                                {0.f, -2.f / static_cast<f32>(fbHeight), 0.f, 1.f},
+                                {0.f, 0.f, -1.f, -0.5f},
+                                {0.f, 0.f, 0.f, 1.f}};
+  const f32 view[3][4] = {{1.f, 0.f, 0.f, 0.f}, {0.f, 1.f, 0.f, 0.f}, {0.f, 0.f, 1.f, 0.f}};
+  GXSetProjection(projection, GX_ORTHOGRAPHIC);
+  GXLoadPosMtxImm(view, GX_PNMTX0);
+  GXSetCurrentMtx(GX_PNMTX0);
+  GXSetViewport(0.f, 0.f, static_cast<f32>(fbWidth), static_cast<f32>(fbHeight), 0.f, 1.f);
+  GXSetScissor(0, 0, fbWidth, fbHeight);
+  GXSetCullMode(GX_CULL_NONE);
+  GXSetZMode(GX_FALSE, GX_ALWAYS, GX_FALSE);
+  GXSetNumChans(1);
+  GXSetChanCtrl(GX_COLOR0A0, GX_FALSE, GX_SRC_REG, GX_SRC_VTX, 0, GX_DF_NONE, GX_AF_NONE);
+  GXSetNumTexGens(0);
+  GXSetNumTevStages(1);
+  GXSetTevOrder(GX_TEVSTAGE0, GX_TEXCOORD_NULL, GX_TEXMAP_NULL, GX_COLOR0A0);
+  GXSetTevOp(GX_TEVSTAGE0, GX_PASSCLR);
+  GXClearVtxDesc();
+  GXSetVtxDesc(GX_VA_POS, GX_DIRECT);
+  GXSetVtxDesc(GX_VA_CLR0, GX_DIRECT);
+  GXSetVtxAttrFmt(GX_VTXFMT0, GX_VA_POS, GX_POS_XY, GX_U16, 0);
+  GXSetVtxAttrFmt(GX_VTXFMT0, GX_VA_CLR0, GX_CLR_RGBA, GX_RGBA8, 0);
+  GXBegin(GX_QUADS, GX_VTXFMT0, 4);
+  for (const auto [right, bottom] : {std::pair{0, 0}, std::pair{1, 0}, std::pair{1, 1}, std::pair{0, 1}}) {
+    GXPosition2u16(static_cast<u16>(x + right * width), static_cast<u16>(y + bottom * height));
+    GXColor4u8(color.r, color.g, color.b, color.a);
+  }
+  GXEnd();
 }
 
 class ReadbackGpuTest : public ::testing::Test {
@@ -743,6 +778,60 @@ struct Out { @builtin(frag_depth) depth: f32 };
       }
     }
   }
+  AuroraReadbackDestroyStream(stream);
+}
+
+TEST_F(ReadbackGpuTest, LogicOpsAreBitwiseOnSaturatedChannels) {
+  // Red: both set, green: only the destination, blue: only the source.
+  constexpr GXColor Source{0xFF, 0x00, 0xFF, 0xFF};
+  constexpr GXColor Destination{0xFF, 0xFF, 0x00, 0xFF};
+  constexpr std::array<std::pair<GXLogicOp, u32>, 8> Expected{{
+      {GX_LO_CLEAR, 0x000000},
+      {GX_LO_AND, 0xFF0000},
+      {GX_LO_REVAND, 0x0000FF},
+      {GX_LO_COPY, 0xFF00FF},
+      {GX_LO_INVAND, 0x00FF00},
+      {GX_LO_NOOP, 0xFFFF00},
+      {GX_LO_XOR, 0x00FFFF},
+      {GX_LO_OR, 0xFFFFFF},
+  }};
+  std::array<AuroraReadbackPeekRequest, Expected.size()> points{};
+  for (size_t i = 0; i < points.size(); ++i) {
+    points[i] = {i, AURORA_READBACK_PEEK_ARGB, static_cast<u16>(i * 16 + 8), 8};
+  }
+  const auto stream = AuroraReadbackCreateStream();
+  std::array<u32, Expected.size()> colors{};
+  const auto draw = [&] {
+    GXSetPixelFmt(GX_PF_RGB8_Z24, GX_ZC_LINEAR);
+    GXSetBlendMode(GX_BM_NONE, GX_BL_ONE, GX_BL_ZERO, GX_LO_COPY);
+    draw_rect(0, 0, 16 * Expected.size(), 16, Destination);
+    for (size_t i = 0; i < Expected.size(); ++i) {
+      GXSetBlendMode(GX_BM_LOGIC, GX_BL_ONE, GX_BL_ZERO, Expected[i].first);
+      draw_rect(static_cast<u16>(i * 16), 0, 16, 16, Source);
+    }
+    EXPECT_TRUE(AuroraReadbackCapturePeeks(stream, points.data(), points.size()));
+  };
+  const auto matches = [&] {
+    for (size_t i = 0; i < Expected.size(); ++i) {
+      if ((colors[i] & 0xFFFFFF) != Expected[i].second) {
+        return false;
+      }
+    }
+    return true;
+  };
+  for (uint64_t frame = 1; frame <= 100 && !matches(); ++frame) {
+    run_frame(draw);
+    ASSERT_TRUE(wait_published(stream, frame));
+    for (size_t i = 0; i < colors.size(); ++i) {
+      AuroraReadbackDest result{i, &colors[i], sizeof(u32)};
+      ASSERT_TRUE(AuroraReadbackGet(stream, &result, 1));
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds{10});
+  }
+  for (size_t i = 0; i < Expected.size(); ++i) {
+    EXPECT_EQ(colors[i] & 0xFFFFFF, Expected[i].second) << "logic op " << Expected[i].first;
+  }
+  GXSetBlendMode(GX_BM_NONE, GX_BL_ONE, GX_BL_ZERO, GX_LO_COPY);
   AuroraReadbackDestroyStream(stream);
 }
 
